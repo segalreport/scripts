@@ -2,9 +2,11 @@
 """
 flock_flag.py
 =============
-Scans Flock Safety audit log CSVs for immigration-related and potentially
-concerning searches. Writes all flagged rows to a single output CSV,
-preserving every original column verbatim and prepending two new columns:
+Scans Flock Safety audit log exports for immigration-related and potentially
+concerning searches. Accepts both CSV (.csv) and Excel (.xlsx) files — Flock
+hands audit results back in either format. Writes all flagged rows to a single
+output CSV, preserving every original column verbatim and prepending two new
+columns:
   Source_File   — filename the row came from
   Flag_Category — pipe-separated list of matched category labels
 
@@ -17,9 +19,15 @@ Usage
 
 Expected input format
 ---------------------
-Flock Safety 13-column audit CSV export. Column headers must include 'Reason'
-(case-insensitive). The 'Time Frame' field spans multiple lines inside quotes;
-Python's csv.reader handles this correctly — do not pre-process with grep/awk.
+Flock Safety 13-column audit export, as either a .csv or an .xlsx file. Column
+headers must include 'Reason' (case-insensitive). The 'Time Frame' field spans
+multiple lines; both the CSV reader (multi-line quoted field) and the xlsx
+reader (embedded newline) handle this correctly — do not pre-process with
+grep/awk.
+
+Excel (.xlsx) files are read with a small built-in parser (stdlib only — no
+openpyxl/pandas needed); only the first worksheet is read. Legacy .xls (the old
+binary format) is NOT supported — re-save those as .xlsx or .csv first.
 
 Files without a 'Reason' header column are silently skipped.
 
@@ -48,9 +56,12 @@ Notes on specific patterns
 
 import argparse
 import csv
+import io
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import Counter
 
 # =============================================================================
@@ -426,12 +437,132 @@ IFFY_CATEGORIES = [
 
 
 # =============================================================================
+# INPUT READERS
+# Support both .csv and .xlsx. The xlsx reader is pure stdlib (an .xlsx is a
+# zip of XML) so the script keeps zero third-party dependencies.
+# =============================================================================
+
+# Extensions we know how to read. Everything else is ignored during discovery.
+SUPPORTED_EXTENSIONS = (".csv", ".xlsx")
+
+# OOXML spreadsheet namespaces.
+_NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_NS_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_NS_PKG_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _col_to_index(cell_ref):
+    """Convert a cell reference like 'AB12' to a zero-based column index."""
+    letters = ""
+    for ch in cell_ref:
+        if ch.isalpha():
+            letters += ch
+        else:
+            break
+    idx = 0
+    for ch in letters:
+        idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+    return idx - 1
+
+
+def _xlsx_shared_strings(zf):
+    """Return the shared-strings table as a list, or [] if absent."""
+    try:
+        data = zf.read("xl/sharedStrings.xml")
+    except KeyError:
+        return []
+    strings = []
+    for _, el in ET.iterparse(io.BytesIO(data)):
+        if el.tag == _NS_MAIN + "si":
+            # An <si> may hold plain text or several rich-text <r><t> runs;
+            # concatenate every <t> so formatted cells read as one string.
+            strings.append("".join(t.text or "" for t in el.iter(_NS_MAIN + "t")))
+            el.clear()
+    return strings
+
+
+def _xlsx_first_sheet_path(zf):
+    """Resolve the archive path of the workbook's first worksheet."""
+    workbook = ET.fromstring(zf.read("xl/workbook.xml"))
+    first = workbook.find(_NS_MAIN + "sheets").find(_NS_MAIN + "sheet")
+    rid = first.get(_NS_REL + "id") if first is not None else None
+
+    if rid is not None:
+        rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        for rel in rels:
+            if rel.get("Id") == rid:
+                target = rel.get("Target")
+                if target.startswith("/"):
+                    return target.lstrip("/")
+                return "xl/" + target
+    # Fall back to the conventional path if the relationship is missing.
+    return "xl/worksheets/sheet1.xml"
+
+
+def iter_xlsx_rows(filepath):
+    """
+    Yield rows from the first worksheet of an .xlsx file as lists of strings,
+    mirroring csv.reader's output. Cell values are resolved through the
+    shared-strings table; trailing empty cells are omitted (as in a CSV), and
+    gaps between sparse cells are filled with empty strings.
+    """
+    with zipfile.ZipFile(filepath) as zf:
+        shared = _xlsx_shared_strings(zf)
+        sheet_data = zf.read(_xlsx_first_sheet_path(zf))
+
+    for _, row_el in ET.iterparse(io.BytesIO(sheet_data)):
+        if row_el.tag != _NS_MAIN + "row":
+            continue
+        cells = {}
+        max_idx = -1
+        prev_idx = -1
+        for c in row_el.findall(_NS_MAIN + "c"):
+            ref = c.get("r") or ""
+            idx = _col_to_index(ref) if ref else prev_idx + 1
+            prev_idx = idx
+            ctype = c.get("t")
+            if ctype == "inlineStr":
+                is_el = c.find(_NS_MAIN + "is")
+                value = (
+                    "".join(t.text or "" for t in is_el.iter(_NS_MAIN + "t"))
+                    if is_el is not None
+                    else ""
+                )
+            else:
+                v_el = c.find(_NS_MAIN + "v")
+                raw = v_el.text if v_el is not None else None
+                if ctype == "s":
+                    value = shared[int(raw)] if raw is not None else ""
+                else:
+                    # Numbers, booleans, formula strings: use the literal value.
+                    value = raw if raw is not None else ""
+            cells[idx] = value
+            if idx > max_idx:
+                max_idx = idx
+        row = [cells.get(i, "") for i in range(max_idx + 1)]
+        row_el.clear()
+        yield row
+
+
+def iter_rows(filepath):
+    """
+    Yield rows (lists of strings) from a .csv or .xlsx file. Dispatches on the
+    file extension so callers can treat both formats identically.
+    """
+    if filepath.lower().endswith(".xlsx"):
+        yield from iter_xlsx_rows(filepath)
+    else:
+        with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
+            yield from csv.reader(f)
+
+
+# =============================================================================
 # CORE LOGIC
 # =============================================================================
 
-def find_csv_files(directories, exclude_names=None):
+def find_input_files(directories, exclude_names=None):
     """
-    Yield .csv file paths from all given directories, sorted by name.
+    Yield .csv and .xlsx file paths from all given directories, sorted by name.
     Skips files whose basenames are in exclude_names (e.g. the output file).
     Deduplicates by basename so the same filename in multiple directories
     is only processed once (first directory wins).
@@ -442,7 +573,7 @@ def find_csv_files(directories, exclude_names=None):
         if not os.path.isdir(d):
             continue
         for fname in sorted(os.listdir(d)):
-            if not fname.lower().endswith(".csv"):
+            if not fname.lower().endswith(SUPPORTED_EXTENSIONS):
                 continue
             if fname in exclude_names:
                 continue
@@ -490,7 +621,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "Flag immigration-related and concerning searches in "
-            "Flock Safety audit log CSVs."
+            "Flock Safety audit logs (.csv or .xlsx)."
         )
     )
     parser.add_argument(
@@ -518,12 +649,12 @@ def main():
         sys.exit(1)
 
     output_basename = os.path.basename(args.output)
-    csv_files = list(find_csv_files(input_dirs, exclude_names=[output_basename, "FLAGGED_SEARCHES.csv"]))
-    if not csv_files:
-        print(f"No CSV files found in: {input_dirs}", file=sys.stderr)
+    input_files = list(find_input_files(input_dirs, exclude_names=[output_basename, "FLAGGED_SEARCHES.csv"]))
+    if not input_files:
+        print(f"No .csv or .xlsx files found in: {input_dirs}", file=sys.stderr)
         sys.exit(1)
 
-    print(f"Scanning {len(csv_files)} file(s) ...")
+    print(f"Scanning {len(input_files)} file(s) ...")
 
     output_rows = []
     output_headers = None
@@ -531,60 +662,59 @@ def main():
     files_ok = 0
     files_skipped = 0
 
-    for filepath in csv_files:
+    for filepath in input_files:
         fname = os.path.basename(filepath)
         try:
-            with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
-                reader = csv.reader(f)
-                raw_headers = next(reader, None)
-                if raw_headers is None:
-                    files_skipped += 1
+            reader = iter_rows(filepath)
+            raw_headers = next(reader, None)
+            if raw_headers is None:
+                files_skipped += 1
+                continue
+
+            headers = [h.strip() for h in raw_headers]
+            reason_col = col_index(headers, "reason")
+            mod_col = col_index(headers, "moderation")
+
+            if reason_col is None:
+                print(f"  SKIP (no Reason column): {fname}")
+                files_skipped += 1
+                continue
+
+            if output_headers is None:
+                output_headers = ["Source_File", "Flag_Category"] + headers
+
+            files_ok += 1
+            flagged_in_file = 0
+
+            for row in reader:
+                if len(row) <= reason_col:
+                    continue
+                reason = row[reason_col].strip()
+                if not reason or reason == "***":
                     continue
 
-                headers = [h.strip() for h in raw_headers]
-                reason_col = col_index(headers, "reason")
-                mod_col = col_index(headers, "moderation")
+                moderation = (
+                    row[mod_col].strip()
+                    if mod_col is not None and len(row) > mod_col
+                    else None
+                )
 
-                if reason_col is None:
-                    print(f"  SKIP (no Reason column): {fname}")
-                    files_skipped += 1
-                    continue
+                cats = categorize(reason, moderation)
 
-                if output_headers is None:
-                    output_headers = ["Source_File", "Flag_Category"] + headers
+                if cats or args.all_rows:
+                    padded = list(row) + [""] * max(0, len(headers) - len(row))
+                    out = {
+                        "Source_File": fname,
+                        "Flag_Category": " | ".join(cats),
+                    }
+                    for i, h in enumerate(headers):
+                        out[h] = padded[i]
+                    output_rows.append(out)
+                    for cat in cats:
+                        category_counts[cat] += 1
+                    flagged_in_file += 1
 
-                files_ok += 1
-                flagged_in_file = 0
-
-                for row in reader:
-                    if len(row) <= reason_col:
-                        continue
-                    reason = row[reason_col].strip()
-                    if not reason or reason == "***":
-                        continue
-
-                    moderation = (
-                        row[mod_col].strip()
-                        if mod_col is not None and len(row) > mod_col
-                        else None
-                    )
-
-                    cats = categorize(reason, moderation)
-
-                    if cats or args.all_rows:
-                        padded = list(row) + [""] * max(0, len(headers) - len(row))
-                        out = {
-                            "Source_File": fname,
-                            "Flag_Category": " | ".join(cats),
-                        }
-                        for i, h in enumerate(headers):
-                            out[h] = padded[i]
-                        output_rows.append(out)
-                        for cat in cats:
-                            category_counts[cat] += 1
-                        flagged_in_file += 1
-
-                print(f"  {fname}: {flagged_in_file} flagged")
+            print(f"  {fname}: {flagged_in_file} flagged")
 
         except Exception as exc:
             print(f"  ERROR reading {fname}: {exc}", file=sys.stderr)

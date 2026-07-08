@@ -4,18 +4,18 @@ A single-file Python script that scans [Flock Safety](https://www.flocksafety.co
 
 It was built to analyze audit logs obtained through a public records request to a Minnesota police department, where it surfaced thousands of immigration-related searches (ICE, HSI, Border Patrol) and hundreds of other questionable entries run by outside agencies through the city's cameras. It is published here so anyone can run the same analysis against their own city's Flock data.
 
-**The script never modifies your source data.** It reads the original CSVs, copies flagged rows verbatim into a new file, and adds exactly two new columns: which file the row came from, and why it was flagged.
+**The script never modifies your source data.** It reads the original CSV or Excel exports, copies flagged rows verbatim into a new file, and adds exactly two new columns: which file the row came from, and why it was flagged.
 
 ---
 
 ## Requirements
 
 - Python 3.6+
-- No dependencies - standard library only (`csv`, `re`, `os`, `sys`, `argparse`, `collections`)
+- No dependencies - standard library only (`csv`, `re`, `os`, `sys`, `argparse`, `collections`, plus `zipfile`/`io`/`xml` for reading `.xlsx` files). No `openpyxl` or `pandas` required.
 
 ## Usage
 
-Put `flock_flag.py` in the folder with your Flock audit CSV exports and run:
+Put `flock_flag.py` in the folder with your Flock audit exports (`.csv` or `.xlsx`) and run:
 
 ```bash
 python flock_flag.py
@@ -26,7 +26,7 @@ By default it scans the current directory and a `completed/` subdirectory (if pr
 Options:
 
 ```bash
-python flock_flag.py --input /path/to/csvs /another/path   # scan specific directories
+python flock_flag.py --input /path/to/exports /another/path # scan specific directories
 python flock_flag.py --output my_results.csv               # custom output filename
 python flock_flag.py --all-rows                            # include every row, flagged
                                                             # or not (Flag_Category left
@@ -49,7 +49,7 @@ Category breakdown (rows can appear in multiple categories):
 
 ## Input format
 
-The script expects Flock Safety audit CSV exports - the files a department produces in response to a records request. A typical export has 13 columns:
+The script expects Flock Safety audit exports - the files a department produces in response to a records request. Departments hand these back as either **`.csv`** or **`.xlsx`** (Excel) files, and the script reads both; it picks up every `.csv` and `.xlsx` in the scanned directories. A typical export has 13 columns:
 
 ```
 ID, Name, Org Name, Total Networks Searched, Time Frame, License Plate,
@@ -58,10 +58,12 @@ Reason, Case #, Filters, Search Time, Search Type, Text Prompt, Moderation
 
 The script locates the **Reason** column by header name (case-insensitive), not by position, so it tolerates exports with different column orders or extra columns. Files without a `Reason` header are skipped with a notice.
 
+Excel files are read with a small built-in parser that uses only the standard library (an `.xlsx` is really a zip of XML), so no `openpyxl` or `pandas` install is needed. Only the **first worksheet** of a workbook is read. The legacy `.xls` binary format is *not* supported - re-save those as `.xlsx` or `.csv` first.
+
 Two quirks of Flock exports the script handles for you:
 
-- **Multi-line fields.** The `Time Frame` field contains a start date and end date on separate lines inside one quoted cell. This breaks `grep`-based analysis and some spreadsheet imports. Python's `csv` module parses it correctly.
-- **Encoding noise.** Files are read as UTF-8 with BOM tolerance (`utf-8-sig`) and undecodable bytes are replaced rather than crashing the run.
+- **Multi-line fields.** The `Time Frame` field contains a start date and end date on separate lines inside one cell. This breaks `grep`-based analysis and some spreadsheet imports. Both readers - the `csv` module (multi-line quoted field) and the `.xlsx` parser (embedded newline) - parse it correctly.
+- **Encoding noise.** CSV files are read as UTF-8 with BOM tolerance (`utf-8-sig`) and undecodable bytes are replaced rather than crashing the run.
 
 It also deduplicates by filename across input directories (so a file present in two scanned folders is only processed once - note this means two *different* files that share a name will not both be read). Its own previous output files are automatically detected by their `Flag_Category` column and skipped, even if renamed.
 
@@ -78,7 +80,7 @@ If your files don't all share the same columns, the output uses the union of eve
 
 Rows whose Reason field is empty or redacted (`***`) are normally skipped - there is nothing to match against. Two exceptions: a row with a vendor moderation note is always kept regardless of its Reason, and `--all-rows` keeps everything.
 
-Why a separate file instead of a new tab in the original spreadsheet? Two reasons: writing into an existing Excel file would require third-party libraries (this script is deliberately dependency-free), and keeping the output physically separate guarantees the source files are never touched.
+Output is always a `.csv`, regardless of whether the inputs were CSV or Excel. Why a separate CSV file instead of a new tab in the original spreadsheet? Two reasons: *writing* into an existing Excel file would require third-party libraries (this script is deliberately dependency-free - it only *reads* `.xlsx`), and keeping the output physically separate guarantees the source files are never touched.
 
 ---
 
