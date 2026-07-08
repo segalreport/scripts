@@ -1,0 +1,6 @@
+# Python bytecode cache
+__pycache__/
+*.py[cod]
+
+# Script output
+FLAGGED_SEARCHES.csv
