@@ -9,12 +9,12 @@ hands audit results back in either format.
 By default it writes a formatted Excel workbook (.xlsx) with two tabs:
 
   "Flagged Searches" — every flagged row, with all original columns preserved
-                       verbatim, presented as a native Excel Table with two
+                       verbatim, presented as a native Excel Table (a frozen
+                       header row with filter dropdowns on every column, so you
+                       can filter by Flag_Category, agency, etc.) with two
                        prepended columns:
                          Source_File   — filename the row came from
                          Flag_Category — pipe-separated matched category labels
-                       Two slicers sit above the table (Flag_Category and the
-                       agency "Org Name") for point-and-click filtering.
 
   "Run Summary"      — statistics from the scan: rows reviewed, files/sheets
                        scanned, match rate, warnings, errors, a per-file
@@ -30,7 +30,6 @@ Usage
     python flock_flag.py --output results.xlsx  # custom output filename
     python flock_flag.py --output results.csv   # plain CSV instead of xlsx
     python flock_flag.py --all-rows             # include unflagged rows too
-    python flock_flag.py --no-slicers           # xlsx table without slicers
 
 Expected input format
 ---------------------
@@ -584,8 +583,10 @@ def iter_rows(filepath):
 # XLSX WRITER
 # Pure stdlib (an .xlsx is a zip of XML) so the script keeps zero third-party
 # dependencies for writing, exactly as it does for reading. Produces a workbook
-# with a native Table (ListObject) plus optional table slicers, and a second
-# "Run Summary" tab.
+# with a native Table (ListObject) — whose header row carries Excel's filter
+# dropdowns, so you can filter by Flag_Category, agency, etc. — and a second
+# "Run Summary" tab. Deliberately kept to standard, widely-supported OOXML
+# (no slicers) so the file opens cleanly in Excel, LibreOffice, and Sheets.
 # =============================================================================
 
 # Strip characters that are illegal in XML 1.0 (control chars other than
@@ -627,13 +628,34 @@ def _text_cell(col, row, value):
     )
 
 
+def _unique_headers(headers):
+    """
+    Excel Tables require every column header to be non-empty and unique, or the
+    whole table is rejected (and the sheet can render blank). Because the output
+    columns are the union of headers seen across files — which vary in the wild —
+    defensively rename blanks and duplicates ("Column", "Reason", "Reason_2" ...).
+    Only the table/display header is adjusted; the data itself is untouched.
+    """
+    seen = {}
+    result = []
+    for h in headers:
+        name = (h or "").strip() or "Column"
+        if name in seen:
+            seen[name] += 1
+            name = f"{name}_{seen[name]}"
+        else:
+            seen[name] = 1
+        result.append(name)
+    return result
+
+
 # Style indices defined in _STYLES below.
 _ST_DEFAULT = 0
 _ST_BOLD = 1
 _ST_TITLE = 2
 _ST_HEADER = 3
 
-_CONTENT_TYPES_HEAD = (
+_CONTENT_TYPES = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -644,17 +666,34 @@ _CONTENT_TYPES_HEAD = (
     '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
     '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
     '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>'
-)
-
-_SLICER_CONTENT_TYPES = (
-    '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>'
-    '<Override PartName="/xl/slicers/slicer1.xml" ContentType="application/vnd.ms-excel.slicer+xml"/>'
+    "</Types>"
 )
 
 _ROOT_RELS = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+    "</Relationships>"
+)
+
+_WORKBOOK = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+    '<sheets>'
+    '<sheet name="Flagged Searches" sheetId="1" r:id="rId1"/>'
+    '<sheet name="Run Summary" sheetId="2" r:id="rId2"/>'
+    '</sheets>'
+    "</workbook>"
+)
+
+_WORKBOOK_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
     "</Relationships>"
 )
 
@@ -708,84 +747,32 @@ _THEME = (
 )
 
 
-def _build_workbook_xml(slicer_caches):
-    """slicer_caches: list of rId strings for x15:slicerCache refs (may be empty)."""
-    caches_ext = ""
-    if slicer_caches:
-        refs = "".join(f'<x15:slicerCache r:id="{rid}"/>' for rid in slicer_caches)
-        caches_ext = (
-            "<extLst>"
-            '<ext uri="{46BE6895-7355-4a93-B00E-2C351335B9C9}" '
-            'xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main">'
-            f"<x15:slicerCaches>{refs}</x15:slicerCaches></ext></extLst>"
-        )
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
-        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-        'xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main" '
-        'mc:Ignorable="x15">'
-        '<sheets>'
-        '<sheet name="Flagged Searches" sheetId="1" r:id="rId1"/>'
-        '<sheet name="Run Summary" sheetId="2" r:id="rId2"/>'
-        '</sheets>'
-        f"{caches_ext}"
-        "</workbook>"
-    )
-
-
-def _build_workbook_rels(slicer_cache_count):
-    rels = [
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>',
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>',
-        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
-        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>',
-    ]
-    for i in range(slicer_cache_count):
-        rels.append(
-            f'<Relationship Id="rId{5 + i}" '
-            'Type="http://schemas.microsoft.com/office/2007/relationships/slicerCache" '
-            f'Target="slicerCaches/slicerCache{i + 1}.xml"/>'
-        )
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        + "".join(rels)
-        + "</Relationships>"
-    )
-
-
-def _build_sheet1(headers, rows, table_start_row, has_slicers):
+def _build_sheet1(headers, rows):
+    """Data sheet: native Table starting at A1 with a frozen header row."""
     ncols = len(headers)
     last_col = _col_letter(ncols - 1)
-    last_row = table_start_row + len(rows)
+    last_row = 1 + len(rows)  # header + data rows
     out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>']
     out.append(
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
-        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
-        'mc:Ignorable="x14">'
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
     )
     out.append(f'<dimension ref="A1:{last_col}{last_row}"/>')
     out.append(
         '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
-        f'<pane ySplit="{table_start_row}" topLeftCell="A{table_start_row + 1}" '
-        'activePane="bottomLeft" state="frozen"/>'
+        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
         '<selection pane="bottomLeft"/>'
         "</sheetView></sheetViews>"
     )
     out.append('<sheetFormatPr defaultRowHeight="15"/>')
     out.append("<sheetData>")
-    hr = table_start_row
     out.append(
-        f'<row r="{hr}">'
-        + "".join(_text_cell(i, hr, headers[i]) for i in range(ncols))
+        '<row r="1">'
+        + "".join(_text_cell(i, 1, headers[i]) for i in range(ncols))
         + "</row>"
     )
     for ri, row in enumerate(rows):
-        rr = hr + 1 + ri
+        rr = 2 + ri
         out.append(
             f'<row r="{rr}">'
             + "".join(
@@ -796,39 +783,21 @@ def _build_sheet1(headers, rows, table_start_row, has_slicers):
         )
     out.append("</sheetData>")
     out.append('<tableParts count="1"><tablePart r:id="rId1"/></tableParts>')
-    if has_slicers:
-        out.append('<drawing r:id="rId2"/>')
-        out.append(
-            '<extLst><ext uri="{A8765BA9-456A-4dab-B4F3-ACF838C121DE}" '
-            'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'
-            '<x14:slicerList><x14:slicer r:id="rId3"/></x14:slicerList></ext></extLst>'
-        )
     out.append("</worksheet>")
     return "".join(out)
 
 
-def _build_sheet1_rels(has_slicers):
-    rels = [
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>'
-    ]
-    if has_slicers:
-        rels.append(
-            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
-        )
-        rels.append(
-            '<Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2007/relationships/slicer" Target="../slicers/slicer1.xml"/>'
-        )
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        + "".join(rels)
-        + "</Relationships>"
-    )
+_SHEET1_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>'
+    "</Relationships>"
+)
 
 
-def _build_table_xml(headers, table_start_row, nrows):
+def _build_table_xml(headers, nrows):
     ncols = len(headers)
-    ref = f"A{table_start_row}:{_col_letter(ncols - 1)}{table_start_row + nrows}"
+    ref = f"A1:{_col_letter(ncols - 1)}{1 + nrows}"
     cols = "".join(
         f'<tableColumn id="{i + 1}" name="{_xesc(headers[i])}"/>' for i in range(ncols)
     )
@@ -842,79 +811,6 @@ def _build_table_xml(headers, table_start_row, nrows):
         '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" '
         'showRowStripes="1" showColumnStripes="0"/>'
         "</table>"
-    )
-
-
-def _build_slicer_cache_xml(cache_name, column_id):
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<slicerCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14" '
-        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
-        f'name="{_xesc(cache_name)}">'
-        '<extLst><ext uri="{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}" '
-        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'
-        '<x14:slicerCacheDefinition>'
-        f'<x14:tableSlicerCache tableId="1" column="{column_id}"/>'
-        '</x14:slicerCacheDefinition></ext></extLst>'
-        "</slicerCacheDefinition>"
-    )
-
-
-def _build_slicers_xml(slicer_defs):
-    parts = []
-    for name, cache, caption, _cid in slicer_defs:
-        parts.append(
-            f'<slicer name="{_xesc(name)}" cache="{_xesc(cache)}" '
-            f'caption="{_xesc(caption)}" rowHeight="241300" style="SlicerStyleLight1"/>'
-        )
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<slicers xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
-        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-        'xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        + "".join(parts)
-        + "</slicers>"
-    )
-
-
-def _build_drawing_xml(slicer_defs):
-    anchors = []
-    for i, (name, _cache, _cap, _cid) in enumerate(slicer_defs):
-        col_from = i * 3
-        col_to = col_from + 3
-        cnvid = i + 2
-        anchors.append(
-            '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
-            '<mc:Choice xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" Requires="sle">'
-            "<xdr:twoCellAnchor>"
-            f"<xdr:from><xdr:col>{col_from}</xdr:col><xdr:colOff>19050</xdr:colOff>"
-            "<xdr:row>0</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:from>"
-            f"<xdr:to><xdr:col>{col_to}</xdr:col><xdr:colOff>19050</xdr:colOff>"
-            "<xdr:row>13</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"
-            '<xdr:graphicFrame macro="">'
-            "<xdr:nvGraphicFramePr>"
-            f'<xdr:cNvPr id="{cnvid}" name="{_xesc(name)}"/>'
-            "<xdr:cNvGraphicFramePr/>"
-            "</xdr:nvGraphicFramePr>"
-            '<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>'
-            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2010/slicer\">"
-            f'<sle:slicer xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" name="{_xesc(name)}"/>'
-            "</a:graphicData></a:graphic>"
-            "</xdr:graphicFrame>"
-            "<xdr:clientData/>"
-            "</xdr:twoCellAnchor>"
-            "</mc:Choice>"
-            "<mc:Fallback/>"
-            "</mc:AlternateContent>"
-        )
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
-        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-        + "".join(anchors)
-        + "</xdr:wsDr>"
     )
 
 
@@ -957,69 +853,35 @@ def _build_grid_sheet(grid, colwidths):
     return "".join(out)
 
 
-def write_xlsx(path, headers, rows, summary_grid, summary_colwidths,
-               slicer_columns, use_slicers=True):
+def write_xlsx(path, headers, rows, summary_grid, summary_colwidths):
     """
     Write the flagged rows as a native Excel Table on the "Flagged Searches"
-    tab (with optional slicers above it) and the stats grid on "Run Summary".
+    tab (header row frozen, with filter dropdowns) and the stats grid on the
+    "Run Summary" tab. Standard OOXML only — no slicers — so it opens cleanly
+    everywhere.
 
     headers          : list of column names for the data table
     rows             : list of row lists aligned to headers
     summary_grid     : grid for the Run Summary sheet (see _build_grid_sheet)
-    slicer_columns   : column names to build slicers for (kept if present)
-    use_slicers      : master switch for slicers
     """
-    # Resolve requested slicer columns to (name, cache, caption, table_col_id).
-    slicer_defs = []
-    if use_slicers:
-        for col_name in slicer_columns:
-            if col_name in headers:
-                cid = headers.index(col_name) + 1
-                cache = "Slicer_" + re.sub(r"[^0-9A-Za-z_]", "_", col_name)
-                slicer_defs.append((col_name, cache, col_name, cid))
-    has_slicers = bool(slicer_defs)
-
-    table_start_row = 16 if has_slicers else 1
-
-    content_types = _CONTENT_TYPES_HEAD
-    if has_slicers:
-        content_types += _SLICER_CONTENT_TYPES
-        for i in range(len(slicer_defs)):
-            content_types += (
-                f'<Override PartName="/xl/slicerCaches/slicerCache{i + 1}.xml" '
-                'ContentType="application/vnd.ms-excel.slicerCache+xml"/>'
-            )
-    content_types += "</Types>"
-
-    cache_rids = [f"rId{5 + i}" for i in range(len(slicer_defs))]
+    table_headers = _unique_headers(headers)
 
     parts = {
-        "[Content_Types].xml": content_types,
+        "[Content_Types].xml": _CONTENT_TYPES,
         "_rels/.rels": _ROOT_RELS,
-        "xl/workbook.xml": _build_workbook_xml(cache_rids),
-        "xl/_rels/workbook.xml.rels": _build_workbook_rels(len(slicer_defs)),
+        "xl/workbook.xml": _WORKBOOK,
+        "xl/_rels/workbook.xml.rels": _WORKBOOK_RELS,
         "xl/styles.xml": _STYLES,
         "xl/theme/theme1.xml": _THEME,
-        "xl/worksheets/sheet1.xml": _build_sheet1(
-            headers, rows, table_start_row, has_slicers
-        ),
-        "xl/worksheets/_rels/sheet1.xml.rels": _build_sheet1_rels(has_slicers),
+        "xl/worksheets/sheet1.xml": _build_sheet1(table_headers, rows),
+        "xl/worksheets/_rels/sheet1.xml.rels": _SHEET1_RELS,
         "xl/worksheets/sheet2.xml": _build_grid_sheet(summary_grid, summary_colwidths),
-        "xl/tables/table1.xml": _build_table_xml(headers, table_start_row, len(rows)),
+        "xl/tables/table1.xml": _build_table_xml(table_headers, len(rows)),
     }
-    if has_slicers:
-        parts["xl/drawings/drawing1.xml"] = _build_drawing_xml(slicer_defs)
-        parts["xl/slicers/slicer1.xml"] = _build_slicers_xml(slicer_defs)
-        for i, (name, cache, cap, cid) in enumerate(slicer_defs, start=1):
-            parts[f"xl/slicerCaches/slicerCache{i}.xml"] = _build_slicer_cache_xml(
-                cache, cid
-            )
 
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, data in parts.items():
             zf.writestr(name, data)
-
-    return [d[0] for d in slicer_defs]
 
 
 # =============================================================================
@@ -1099,10 +961,6 @@ def _human_secs(seconds):
         return f"{m}m {s}s"
     h, m = divmod(m, 60)
     return f"{h}h {m}m"
-
-
-# Column names we expect in a standard Flock export; used to detect agency name.
-AGENCY_COLUMN_CANDIDATES = ("Org Name", "Organization", "Agency", "Org")
 
 
 def build_summary_grid(stats):
@@ -1256,7 +1114,7 @@ def main():
         default="FLAGGED_SEARCHES.xlsx",
         help=(
             "Output filename. Extension picks the format: .xlsx (default) "
-            "writes a formatted workbook with a table, slicers, and a Run "
+            "writes a formatted workbook with a filterable table and a Run "
             "Summary tab; .csv writes a plain CSV."
         ),
     )
@@ -1264,11 +1122,6 @@ def main():
         "--all-rows",
         action="store_true",
         help="Write all rows, not just flagged ones (Flag_Category blank if no match)",
-    )
-    parser.add_argument(
-        "--no-slicers",
-        action="store_true",
-        help="For .xlsx output, build the table without slicers.",
     )
     args = parser.parse_args()
 
@@ -1482,24 +1335,13 @@ def main():
         rows_as_lists = [
             [r.get(h, "") for h in output_headers] for r in output_rows
         ]
-        # pick the agency column, if any, for a slicer
-        slicer_cols = ["Flag_Category"]
-        for cand in AGENCY_COLUMN_CANDIDATES:
-            if cand in output_headers:
-                slicer_cols.append(cand)
-                break
         summary_grid, colwidths = build_summary_grid(stats)
-        built = write_xlsx(
+        write_xlsx(
             args.output,
             output_headers,
             rows_as_lists,
             summary_grid,
             colwidths,
-            slicer_cols,
-            use_slicers=not args.no_slicers,
-        )
-        slicer_note = (
-            f"  Slicers:  {', '.join(built)}" if built else "  Slicers:  none"
         )
     else:
         with open(args.output, "w", newline="", encoding="utf-8") as f:
@@ -1508,13 +1350,12 @@ def main():
             )
             writer.writeheader()
             writer.writerows(output_rows)
-        slicer_note = None
 
     print_readout(stats)
     print(f"\nOutput:            {args.output}")
     if is_xlsx_output:
         print("  Tabs:     Flagged Searches, Run Summary")
-        print(slicer_note)
+        print("  Filter:   use the droparrows on the table header (row 1)")
 
 
 if __name__ == "__main__":

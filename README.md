@@ -4,14 +4,14 @@ A single-file Python script that scans [Flock Safety](https://www.flocksafety.co
 
 It was built to analyze audit logs obtained through a public records request to a Minnesota police department, where it surfaced thousands of immigration-related searches (ICE, HSI, Border Patrol) and hundreds of other questionable entries run by outside agencies through the city's cameras. It is published here so anyone can run the same analysis against their own city's Flock data.
 
-**The script never modifies your source data.** It reads the original CSV or Excel exports, copies flagged rows verbatim into a new file, and adds exactly two new columns: which file the row came from, and why it was flagged. By default the new file is a formatted Excel workbook (`.xlsx`) with the flagged rows in a filterable table, slicers for point-and-click filtering, and a **Run Summary** tab of statistics from the scan.
+**The script never modifies your source data.** It reads the original CSV or Excel exports, copies flagged rows verbatim into a new file, and adds exactly two new columns: which file the row came from, and why it was flagged. By default the new file is a formatted Excel workbook (`.xlsx`) with the flagged rows in a filterable table (a frozen header with filter dropdowns on every column) and a **Run Summary** tab of statistics from the scan.
 
 ---
 
 ## Requirements
 
 - Python 3.6+
-- No dependencies - standard library only (`csv`, `re`, `os`, `sys`, `argparse`, `collections`, `datetime`, `time`, plus `zipfile`/`io`/`xml` for reading **and writing** `.xlsx` files). No `openpyxl` or `pandas` required - the Excel workbook, including its table and slicers, is written by hand as raw OOXML, exactly as the reader parses it.
+- No dependencies - standard library only (`csv`, `re`, `os`, `sys`, `argparse`, `collections`, `datetime`, `time`, plus `zipfile`/`io`/`xml` for reading **and writing** `.xlsx` files). No `openpyxl` or `pandas` required - the Excel workbook, table and all, is written by hand as raw OOXML, exactly as the reader parses it.
 
 ## Usage
 
@@ -29,13 +29,12 @@ Options:
 python flock_flag.py --input /path/to/exports /another/path # scan specific directories
 python flock_flag.py --output my_results.xlsx              # custom output filename
 python flock_flag.py --output my_results.csv              # plain CSV instead of xlsx
-python flock_flag.py --no-slicers                         # xlsx table without slicers
 python flock_flag.py --all-rows                           # include every row, flagged
                                                            # or not (Flag_Category left
                                                            # blank on unflagged rows)
 ```
 
-**The output format follows the `--output` extension:** `.xlsx` (the default) writes the formatted workbook described below; `.csv` writes the legacy plain CSV (all original columns plus `Source_File` and `Flag_Category`, no table/slicers/summary).
+**The output format follows the `--output` extension:** `.xlsx` (the default) writes the formatted workbook described below; `.csv` writes the legacy plain CSV (all original columns plus `Source_File` and `Flag_Category`, no table or summary tab).
 
 When it finishes, it prints a run summary - files and worksheets scanned, rows reviewed, match rate, warnings, errors - followed by the category breakdown:
 
@@ -67,7 +66,7 @@ Category breakdown (rows can appear in multiple categories):
 
 Output:            FLAGGED_SEARCHES.xlsx
   Tabs:     Flagged Searches, Run Summary
-  Slicers:  Flag_Category, Org Name
+  Filter:   use the droparrows on the table header (row 1)
 ```
 
 ## Input format
@@ -110,18 +109,19 @@ The output is a **new file** - the source exports are never touched. What that f
 | `Source_File` | Filename the row came from, so every row is traceable to its source |
 | `Flag_Category` | One or more category labels, joined with ` \| ` |
 
-The rows are written as a native Excel **Table** (not loose cells), so the header carries sort/filter buttons and the table keeps its formatting as you work. Above the table sit two **slicers** - clickable filter panels - for:
+The rows are written as a native Excel **Table** (not loose cells), starting in cell A1 with the header row **frozen** so it stays visible as you scroll. Every column header carries a **filter dropdown**, so you can:
 
-- **`Flag_Category`** - filter to one or more reasons a row was flagged (e.g. show only ICE-related, or only protest-related, rows), and
-- **the agency `Org Name`** - filter to the agency that ran the search.
+- filter **`Flag_Category`** to one or more reasons a row was flagged (e.g. show only ICE-related, or only protest-related, rows),
+- filter the agency column (**`Org Name`**) to the agency that ran the search, and
+- combine them (agency **and** category) - the filters stack, and you can sort any column from the same dropdown.
 
-Click values in either slicer to filter the table instantly; the two combine (agency **and** category). If your export names the agency column something other than `Org Name` (e.g. `Agency`, `Organization`), that column is used instead; if there's no agency column, only the `Flag_Category` slicer is added. Pass `--no-slicers` to get the table without them.
+Click the little arrow in a column's header cell to open its filter. This covers the same need as a slicer panel (filter by flag reason and by agency) using Excel's built-in, universally-supported table filters.
 
 **Tab 2 - "Run Summary".** Statistics from the scan (see below).
 
 ### Alternative: plain CSV
 
-Pass `--output NAME.csv` to get the legacy format instead: one CSV with the same `Source_File` + `Flag_Category` + verbatim columns, and no table, slicers, or summary tab. Useful for piping into other tools.
+Pass `--output NAME.csv` to get the legacy format instead: one CSV with the same `Source_File` + `Flag_Category` + verbatim columns, and no table or summary tab. Useful for piping into other tools.
 
 ### What gets kept
 
@@ -142,7 +142,7 @@ The **Run Summary** tab (and a condensed version in the terminal) reports statis
 
 ### A note on the hand-written `.xlsx`
 
-Because the script stays dependency-free, the workbook - table, slicers, styles, and all - is assembled as raw OOXML (an `.xlsx` is a zip of XML). The table and its data are robust. The slicers use a newer Excel feature; if a given Excel build ever objects to them, the table and all data still open normally, and you can regenerate without them using `--no-slicers`. If you hit that, please open an issue.
+Because the script stays dependency-free, the workbook - table, styles, and all - is assembled as raw OOXML (an `.xlsx` is a zip of XML). It deliberately sticks to standard, widely-supported features (a table with filter dropdowns, a frozen header) so the file opens cleanly in Excel, LibreOffice, and Google Sheets. If any file ever fails to open, `--output NAME.csv` gives you a plain CSV with the same data - please also open an issue.
 
 ---
 
