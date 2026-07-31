@@ -4,14 +4,14 @@ A single-file Python script that scans [Flock Safety](https://www.flocksafety.co
 
 It was built to analyze audit logs obtained through a public records request to a Minnesota police department, where it surfaced thousands of immigration-related searches (ICE, HSI, Border Patrol) and hundreds of other questionable entries run by outside agencies through the city's cameras. It is published here so anyone can run the same analysis against their own city's Flock data.
 
-**The script never modifies your source data.** It reads the original CSV or Excel exports, copies flagged rows verbatim into a new file, and adds exactly two new columns: which file the row came from, and why it was flagged.
+**The script never modifies your source data.** It reads the original CSV or Excel exports, copies flagged rows verbatim into a new file, and adds exactly two new columns: which file the row came from, and why it was flagged. By default the new file is a formatted Excel workbook (`.xlsx`) with the flagged rows in a filterable table, slicers for point-and-click filtering, and a **Run Summary** tab of statistics from the scan.
 
 ---
 
 ## Requirements
 
 - Python 3.6+
-- No dependencies - standard library only (`csv`, `re`, `os`, `sys`, `argparse`, `collections`, plus `zipfile`/`io`/`xml` for reading `.xlsx` files). No `openpyxl` or `pandas` required.
+- No dependencies - standard library only (`csv`, `re`, `os`, `sys`, `argparse`, `collections`, `datetime`, `time`, plus `zipfile`/`io`/`xml` for reading **and writing** `.xlsx` files). No `openpyxl` or `pandas` required - the Excel workbook, including its table and slicers, is written by hand as raw OOXML, exactly as the reader parses it.
 
 ## Usage
 
@@ -21,30 +21,53 @@ Put `flock_flag.py` in the folder with your Flock audit exports (`.csv` or `.xls
 python flock_flag.py
 ```
 
-By default it scans the current directory and a `completed/` subdirectory (if present), and writes results to `FLAGGED_SEARCHES.csv`.
+By default it scans the current directory and a `completed/` subdirectory (if present), and writes results to `FLAGGED_SEARCHES.xlsx`.
 
 Options:
 
 ```bash
 python flock_flag.py --input /path/to/exports /another/path # scan specific directories
-python flock_flag.py --output my_results.csv               # custom output filename
-python flock_flag.py --all-rows                            # include every row, flagged
-                                                            # or not (Flag_Category left
-                                                            # blank on unflagged rows)
+python flock_flag.py --output my_results.xlsx              # custom output filename
+python flock_flag.py --output my_results.csv              # plain CSV instead of xlsx
+python flock_flag.py --no-slicers                         # xlsx table without slicers
+python flock_flag.py --all-rows                           # include every row, flagged
+                                                           # or not (Flag_Category left
+                                                           # blank on unflagged rows)
 ```
 
-When it finishes, it prints a per-file count of flagged rows and a category breakdown:
+**The output format follows the `--output` extension:** `.xlsx` (the default) writes the formatted workbook described below; `.csv` writes the legacy plain CSV (all original columns plus `Source_File` and `Flag_Category`, no table/slicers/summary).
+
+When it finishes, it prints a run summary - files and worksheets scanned, rows reviewed, match rate, warnings, errors - followed by the category breakdown:
 
 ```
-Files scanned: 32  |  Skipped: 0
-Flagged rows:  5,926
-Output:        FLAGGED_SEARCHES.csv
+Scanning 32 file(s) ...
+  ...
+
+============================================================
+RUN SUMMARY
+============================================================
+Files scanned:     32   |  Skipped: 0
+Worksheets seen:   34
+Rows reviewed:     1,801,234
+Flagged rows:      5,926
+Match rate:        0.33%
+Runtime:           1m 12s  (25,017 rows/sec)
+Warnings:          2
+Errors:            0
+
+Warnings:
+  ! network_audit_q3.xlsx has 3 worksheets (Audit, Network Audit, Notes); only the first ("Audit") was scanned.
+  ! 1 file(s) have a different column layout than the majority (14 columns vs 13); columns were merged by name into the output.
 
 Category breakdown (rows can appear in multiple categories):
     1,331  Immigration - HSI
       856  No-Purpose / Open-Ended Search
       752  Immigration - ICE
       ...
+
+Output:            FLAGGED_SEARCHES.xlsx
+  Tabs:     Flagged Searches, Run Summary
+  Slicers:  Flag_Category, Org Name
 ```
 
 ## Input format
@@ -60,6 +83,13 @@ The script locates the **Reason** column by header name (case-insensitive), not 
 
 Excel files are read with a small built-in parser that uses only the standard library (an `.xlsx` is really a zip of XML), so no `openpyxl` or `pandas` install is needed. Only the **first worksheet** of a workbook is read. The legacy `.xls` binary format is *not* supported - re-save those as `.xlsx` or `.csv` first.
 
+**The scan tells you when something looks off** rather than passing it silently:
+
+- **Multiple worksheets.** If a workbook has more than one tab, only the first is scanned, and the run raises a warning naming every tab so you know there's data it didn't read. (If a later tab holds real audit rows, split it into its own file and re-run.)
+- **Odd column layout.** If some files don't share the same columns as the majority, the run warns that a different layout was seen. Nothing is dropped - the output uses the union of all columns - but the warning flags files worth a manual look.
+
+Warnings are printed to the terminal and collected on the **Run Summary** tab.
+
 Two quirks of Flock exports the script handles for you:
 
 - **Multi-line fields.** The `Time Frame` field contains a start date and end date on separate lines inside one cell. This breaks `grep`-based analysis and some spreadsheet imports. Both readers - the `csv` module (multi-line quoted field) and the `.xlsx` parser (embedded newline) - parse it correctly.
@@ -69,18 +99,50 @@ It also deduplicates by filename across input directories (so a file present in 
 
 ## Output format
 
-A new CSV containing **every original column, copied verbatim**, plus two columns prepended:
+The output is a **new file** - the source exports are never touched. What that file contains depends on the `--output` extension.
+
+### Default: an Excel workbook (`.xlsx`) with two tabs
+
+**Tab 1 - "Flagged Searches".** Every flagged row, with **every original column copied verbatim**, plus two columns prepended:
 
 | Column | Contents |
 |---|---|
 | `Source_File` | Filename the row came from, so every row is traceable to its source |
 | `Flag_Category` | One or more category labels, joined with ` \| ` |
 
+The rows are written as a native Excel **Table** (not loose cells), so the header carries sort/filter buttons and the table keeps its formatting as you work. Above the table sit two **slicers** - clickable filter panels - for:
+
+- **`Flag_Category`** - filter to one or more reasons a row was flagged (e.g. show only ICE-related, or only protest-related, rows), and
+- **the agency `Org Name`** - filter to the agency that ran the search.
+
+Click values in either slicer to filter the table instantly; the two combine (agency **and** category). If your export names the agency column something other than `Org Name` (e.g. `Agency`, `Organization`), that column is used instead; if there's no agency column, only the `Flag_Category` slicer is added. Pass `--no-slicers` to get the table without them.
+
+**Tab 2 - "Run Summary".** Statistics from the scan (see below).
+
+### Alternative: plain CSV
+
+Pass `--output NAME.csv` to get the legacy format instead: one CSV with the same `Source_File` + `Flag_Category` + verbatim columns, and no table, slicers, or summary tab. Useful for piping into other tools.
+
+### What gets kept
+
 If your files don't all share the same columns, the output uses the union of every column seen across all files (cells a given file didn't have are left blank), so nothing is dropped.
 
 Rows whose Reason field is empty or redacted (`***`) are normally skipped - there is nothing to match against. Two exceptions: a row with a vendor moderation note is always kept regardless of its Reason, and `--all-rows` keeps everything.
 
-Output is always a `.csv`, regardless of whether the inputs were CSV or Excel. Why a separate CSV file instead of a new tab in the original spreadsheet? Two reasons: *writing* into an existing Excel file would require third-party libraries (this script is deliberately dependency-free - it only *reads* `.xlsx`), and keeping the output physically separate guarantees the source files are never touched.
+### The Run Summary tab
+
+The **Run Summary** tab (and a condensed version in the terminal) reports statistics gathered while scanning - useful both as a sanity check on a multi-million-row run and as self-documentation of what the run actually covered:
+
+- **Volume & coverage** - total rows reviewed, files and worksheets scanned, min/avg/max rows per file, and the largest file.
+- **Results** - total flagged rows, the overall match rate (flagged ÷ reviewed), and the full category breakdown.
+- **Warnings** - multi-worksheet workbooks (only the first tab is read) and files whose column layout differs from the majority.
+- **Errors** - any file that couldn't be read, with the reason.
+- **Per-file breakdown** - one row per file (rows reviewed, flagged, tab count, status, last-modified), since that's where problems localize.
+- **Run metadata** - run date, start/finish time, runtime, and throughput (rows/sec).
+
+### A note on the hand-written `.xlsx`
+
+Because the script stays dependency-free, the workbook - table, slicers, styles, and all - is assembled as raw OOXML (an `.xlsx` is a zip of XML). The table and its data are robust. The slicers use a newer Excel feature; if a given Excel build ever objects to them, the table and all data still open normally, and you can regenerate without them using `--no-slicers`. If you hit that, please open an issue.
 
 ---
 
@@ -129,7 +191,6 @@ A single search can legitimately be several things at once (a protest search who
 | **Mission Creep - Non-Criminal Use** | "city planning", "traffic analysis", "traffic study", "parking study", "pedestrian count" | A criminal-investigation database used for municipal planning. Whatever you think of traffic studies, they are a different legal basis than criminal investigation, and using the system this way normalizes mass collection. |
 | **Sensitive PII - DOB in Reason** | "DOB", "date of birth" | Full dates of birth typed into the reason field, usually alongside full names. |
 | **Sensitive PII - ID / License Number in Reason** | "SSN", "social security", driver's-license numbers | Government ID numbers in a free-text field on a vendor's servers. |
-| **Sensitive Case - Rape / Child Exploitation in Reason** | "rape suspect", "CSAM", "child porn…", "child exploit…" | These searches may well be legitimate investigations - the issue is that the *case details* now live in a commercial vendor's database, attached to a license-plate search, accessible across the camera-sharing network. (Deliberately excluded: "sex offender", which appears constantly in routine compliance checks and would bury the signal.) |
 | **CI / Controlled Buy Operation** | "buy walk", "controlled buy", "drug buy", "CI vehicle", "undercover buy" | Active undercover operations - sometimes with full case numbers - documented in plaintext in a third-party vendor's audit log. An operational-security problem as much as a privacy one. |
 | **Highway Interdiction / Travel Profiling** | "interdiction check", "travel pattern", "suspicious traveler", "highway interdiction" | Interdiction policing stops vehicles based on travel-pattern profiling rather than specific criminal information. Our dataset included named individuals run through a multi-state camera network as `"interdiction check <name>"`. |
 | **Juvenile Suppression Detail** | "juvenile suppression" | Targeted enforcement sweeps directed at minors, run through an ALPR network. Rare but worth surfacing. |

@@ -4,18 +4,33 @@ flock_flag.py
 =============
 Scans Flock Safety audit log exports for immigration-related and potentially
 concerning searches. Accepts both CSV (.csv) and Excel (.xlsx) files — Flock
-hands audit results back in either format. Writes all flagged rows to a single
-output CSV, preserving every original column verbatim and prepending two new
-columns:
-  Source_File   — filename the row came from
-  Flag_Category — pipe-separated list of matched category labels
+hands audit results back in either format.
+
+By default it writes a formatted Excel workbook (.xlsx) with two tabs:
+
+  "Flagged Searches" — every flagged row, with all original columns preserved
+                       verbatim, presented as a native Excel Table with two
+                       prepended columns:
+                         Source_File   — filename the row came from
+                         Flag_Category — pipe-separated matched category labels
+                       Two slicers sit above the table (Flag_Category and the
+                       agency "Org Name") for point-and-click filtering.
+
+  "Run Summary"      — statistics from the scan: rows reviewed, files/sheets
+                       scanned, match rate, warnings, errors, a per-file
+                       breakdown, and the category breakdown.
+
+Pass --output NAME.csv to get a plain CSV instead (the legacy format); the
+output format is chosen from the --output extension.
 
 Usage
 -----
     python flock_flag.py                        # scan . and completed/
     python flock_flag.py --input dir1 dir2      # scan specific directories
-    python flock_flag.py --output results.csv   # custom output filename
+    python flock_flag.py --output results.xlsx  # custom output filename
+    python flock_flag.py --output results.csv   # plain CSV instead of xlsx
     python flock_flag.py --all-rows             # include unflagged rows too
+    python flock_flag.py --no-slicers           # xlsx table without slicers
 
 Expected input format
 ---------------------
@@ -26,8 +41,11 @@ reader (embedded newline) handle this correctly — do not pre-process with
 grep/awk.
 
 Excel (.xlsx) files are read with a small built-in parser (stdlib only — no
-openpyxl/pandas needed); only the first worksheet is read. Legacy .xls (the old
-binary format) is NOT supported — re-save those as .xlsx or .csv first.
+openpyxl/pandas needed); only the first worksheet is read. If a workbook has
+more than one worksheet, or a file's columns differ from the others, the run
+reports it as a warning so unread tabs / odd layouts don't pass silently.
+Legacy .xls (the old binary format) is NOT supported — re-save as .xlsx or
+.csv first.
 
 Files without a 'Reason' header column are silently skipped.
 
@@ -56,10 +74,12 @@ Notes on specific patterns
 
 import argparse
 import csv
+import datetime
 import io
 import os
 import re
 import sys
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
@@ -386,17 +406,6 @@ IFFY_CATEGORIES = [
             re.IGNORECASE,
         ),
     ),
-    # "rape suspect" / CSAM entries in audit logs mean sensitive case details
-    # are stored in a commercial vendor's database. "Sex offender" is excluded —
-    # it's extremely common in legitimate warrant/compliance searches.
-    (
-        "Sensitive Case - Rape / Child Exploitation in Reason",
-        re.compile(
-            r"rape\s*suspect|sexual\s*assault\s*suspect|"
-            r"\bcsam\b|child\s*porn(ograph)?|child\s*exploit",
-            re.IGNORECASE,
-        ),
-    ),
 
     # -------------------------------------------------------------------------
     # CI / UNDERCOVER OPERATIONS
@@ -463,6 +472,21 @@ def _col_to_index(cell_ref):
     for ch in letters:
         idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
     return idx - 1
+
+
+def xlsx_sheet_names(filepath):
+    """Return the list of worksheet names (tab names) in an .xlsx workbook,
+    in workbook order. Used to warn when a file has more than one tab (only
+    the first is scanned). Returns [] if it can't be read."""
+    try:
+        with zipfile.ZipFile(filepath) as zf:
+            workbook = ET.fromstring(zf.read("xl/workbook.xml"))
+    except Exception:
+        return []
+    sheets_el = workbook.find(_NS_MAIN + "sheets")
+    if sheets_el is None:
+        return []
+    return [s.get("name", "") for s in sheets_el.findall(_NS_MAIN + "sheet")]
 
 
 def _xlsx_shared_strings(zf):
@@ -557,6 +581,448 @@ def iter_rows(filepath):
 
 
 # =============================================================================
+# XLSX WRITER
+# Pure stdlib (an .xlsx is a zip of XML) so the script keeps zero third-party
+# dependencies for writing, exactly as it does for reading. Produces a workbook
+# with a native Table (ListObject) plus optional table slicers, and a second
+# "Run Summary" tab.
+# =============================================================================
+
+# Strip characters that are illegal in XML 1.0 (control chars other than
+# tab/newline/carriage-return) so messy audit data can't corrupt the output.
+_ILLEGAL_XML = dict.fromkeys(
+    list(range(0x00, 0x09)) + [0x0B, 0x0C] + list(range(0x0E, 0x20))
+)
+
+
+def _xesc(value):
+    """Escape a value for XML text/attribute content."""
+    return (
+        str(value)
+        .translate(_ILLEGAL_XML)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _col_letter(idx):
+    """0-based column index -> Excel column letters (0 -> 'A')."""
+    s = ""
+    idx += 1
+    while idx:
+        idx, rem = divmod(idx - 1, 26)
+        s = chr(65 + rem) + s
+    return s
+
+
+def _text_cell(col, row, value):
+    ref = f"{_col_letter(col)}{row}"
+    if value is None or value == "":
+        return f'<c r="{ref}"/>'
+    return (
+        f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">'
+        f"{_xesc(value)}</t></is></c>"
+    )
+
+
+# Style indices defined in _STYLES below.
+_ST_DEFAULT = 0
+_ST_BOLD = 1
+_ST_TITLE = 2
+_ST_HEADER = 3
+
+_CONTENT_TYPES_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    '<Default Extension="xml" ContentType="application/xml"/>'
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+    '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+    '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+    '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>'
+)
+
+_SLICER_CONTENT_TYPES = (
+    '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>'
+    '<Override PartName="/xl/slicers/slicer1.xml" ContentType="application/vnd.ms-excel.slicer+xml"/>'
+)
+
+_ROOT_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+    "</Relationships>"
+)
+
+_STYLES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    '<fonts count="3">'
+    '<font><sz val="11"/><color theme="1"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="14"/><color theme="1"/><name val="Calibri"/></font>'
+    "</fonts>"
+    '<fills count="3">'
+    '<fill><patternFill patternType="none"/></fill>'
+    '<fill><patternFill patternType="gray125"/></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFDDEBF7"/><bgColor indexed="64"/></patternFill></fill>'
+    "</fills>"
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+    '<cellXfs count="4">'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+    '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+    "</cellXfs>"
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+    '<dxfs count="0"/>'
+    '<tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/>'
+    "</styleSheet>"
+)
+
+_THEME = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme">'
+    "<a:themeElements><a:clrScheme name=\"Office\">"
+    "<a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1>"
+    "<a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1>"
+    "<a:dk2><a:srgbClr val=\"44546A\"/></a:dk2><a:lt2><a:srgbClr val=\"E7E6E6\"/></a:lt2>"
+    "<a:accent1><a:srgbClr val=\"4472C4\"/></a:accent1><a:accent2><a:srgbClr val=\"ED7D31\"/></a:accent2>"
+    "<a:accent3><a:srgbClr val=\"A5A5A5\"/></a:accent3><a:accent4><a:srgbClr val=\"FFC000\"/></a:accent4>"
+    "<a:accent5><a:srgbClr val=\"5B9BD5\"/></a:accent5><a:accent6><a:srgbClr val=\"70AD47\"/></a:accent6>"
+    "<a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink>"
+    "</a:clrScheme>"
+    "<a:fontScheme name=\"Office\"><a:majorFont><a:latin typeface=\"Calibri Light\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:majorFont>"
+    "<a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme>"
+    "<a:fmtScheme name=\"Office\">"
+    "<a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst>"
+    "<a:lnStyleLst><a:ln><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst>"
+    "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+    "<a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst>"
+    "</a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>"
+)
+
+
+def _build_workbook_xml(slicer_caches):
+    """slicer_caches: list of rId strings for x15:slicerCache refs (may be empty)."""
+    caches_ext = ""
+    if slicer_caches:
+        refs = "".join(f'<x15:slicerCache r:id="{rid}"/>' for rid in slicer_caches)
+        caches_ext = (
+            "<extLst>"
+            '<ext uri="{46BE6895-7355-4a93-B00E-2C351335B9C9}" '
+            'xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main">'
+            f"<x15:slicerCaches>{refs}</x15:slicerCaches></ext></extLst>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main" '
+        'mc:Ignorable="x15">'
+        '<sheets>'
+        '<sheet name="Flagged Searches" sheetId="1" r:id="rId1"/>'
+        '<sheet name="Run Summary" sheetId="2" r:id="rId2"/>'
+        '</sheets>'
+        f"{caches_ext}"
+        "</workbook>"
+    )
+
+
+def _build_workbook_rels(slicer_cache_count):
+    rels = [
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>',
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>',
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>',
+    ]
+    for i in range(slicer_cache_count):
+        rels.append(
+            f'<Relationship Id="rId{5 + i}" '
+            'Type="http://schemas.microsoft.com/office/2007/relationships/slicerCache" '
+            f'Target="slicerCaches/slicerCache{i + 1}.xml"/>'
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(rels)
+        + "</Relationships>"
+    )
+
+
+def _build_sheet1(headers, rows, table_start_row, has_slicers):
+    ncols = len(headers)
+    last_col = _col_letter(ncols - 1)
+    last_row = table_start_row + len(rows)
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>']
+    out.append(
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
+        'mc:Ignorable="x14">'
+    )
+    out.append(f'<dimension ref="A1:{last_col}{last_row}"/>')
+    out.append(
+        '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
+        f'<pane ySplit="{table_start_row}" topLeftCell="A{table_start_row + 1}" '
+        'activePane="bottomLeft" state="frozen"/>'
+        '<selection pane="bottomLeft"/>'
+        "</sheetView></sheetViews>"
+    )
+    out.append('<sheetFormatPr defaultRowHeight="15"/>')
+    out.append("<sheetData>")
+    hr = table_start_row
+    out.append(
+        f'<row r="{hr}">'
+        + "".join(_text_cell(i, hr, headers[i]) for i in range(ncols))
+        + "</row>"
+    )
+    for ri, row in enumerate(rows):
+        rr = hr + 1 + ri
+        out.append(
+            f'<row r="{rr}">'
+            + "".join(
+                _text_cell(i, rr, row[i] if i < len(row) else "")
+                for i in range(ncols)
+            )
+            + "</row>"
+        )
+    out.append("</sheetData>")
+    out.append('<tableParts count="1"><tablePart r:id="rId1"/></tableParts>')
+    if has_slicers:
+        out.append('<drawing r:id="rId2"/>')
+        out.append(
+            '<extLst><ext uri="{A8765BA9-456A-4dab-B4F3-ACF838C121DE}" '
+            'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'
+            '<x14:slicerList><x14:slicer r:id="rId3"/></x14:slicerList></ext></extLst>'
+        )
+    out.append("</worksheet>")
+    return "".join(out)
+
+
+def _build_sheet1_rels(has_slicers):
+    rels = [
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>'
+    ]
+    if has_slicers:
+        rels.append(
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
+        )
+        rels.append(
+            '<Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2007/relationships/slicer" Target="../slicers/slicer1.xml"/>'
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(rels)
+        + "</Relationships>"
+    )
+
+
+def _build_table_xml(headers, table_start_row, nrows):
+    ncols = len(headers)
+    ref = f"A{table_start_row}:{_col_letter(ncols - 1)}{table_start_row + nrows}"
+    cols = "".join(
+        f'<tableColumn id="{i + 1}" name="{_xesc(headers[i])}"/>' for i in range(ncols)
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        f'id="1" name="FlaggedSearches" displayName="FlaggedSearches" ref="{ref}" '
+        'totalsRowShown="0">'
+        f'<autoFilter ref="{ref}"/>'
+        f'<tableColumns count="{ncols}">{cols}</tableColumns>'
+        '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" '
+        'showRowStripes="1" showColumnStripes="0"/>'
+        "</table>"
+    )
+
+
+def _build_slicer_cache_xml(cache_name, column_id):
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<slicerCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14" '
+        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
+        f'name="{_xesc(cache_name)}">'
+        '<extLst><ext uri="{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}" '
+        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'
+        '<x14:slicerCacheDefinition>'
+        f'<x14:tableSlicerCache tableId="1" column="{column_id}"/>'
+        '</x14:slicerCacheDefinition></ext></extLst>'
+        "</slicerCacheDefinition>"
+    )
+
+
+def _build_slicers_xml(slicer_defs):
+    parts = []
+    for name, cache, caption, _cid in slicer_defs:
+        parts.append(
+            f'<slicer name="{_xesc(name)}" cache="{_xesc(cache)}" '
+            f'caption="{_xesc(caption)}" rowHeight="241300" style="SlicerStyleLight1"/>'
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<slicers xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + "".join(parts)
+        + "</slicers>"
+    )
+
+
+def _build_drawing_xml(slicer_defs):
+    anchors = []
+    for i, (name, _cache, _cap, _cid) in enumerate(slicer_defs):
+        col_from = i * 3
+        col_to = col_from + 3
+        cnvid = i + 2
+        anchors.append(
+            '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+            '<mc:Choice xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" Requires="sle">'
+            "<xdr:twoCellAnchor>"
+            f"<xdr:from><xdr:col>{col_from}</xdr:col><xdr:colOff>19050</xdr:colOff>"
+            "<xdr:row>0</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:from>"
+            f"<xdr:to><xdr:col>{col_to}</xdr:col><xdr:colOff>19050</xdr:colOff>"
+            "<xdr:row>13</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"
+            '<xdr:graphicFrame macro="">'
+            "<xdr:nvGraphicFramePr>"
+            f'<xdr:cNvPr id="{cnvid}" name="{_xesc(name)}"/>'
+            "<xdr:cNvGraphicFramePr/>"
+            "</xdr:nvGraphicFramePr>"
+            '<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>'
+            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2010/slicer\">"
+            f'<sle:slicer xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" name="{_xesc(name)}"/>'
+            "</a:graphicData></a:graphic>"
+            "</xdr:graphicFrame>"
+            "<xdr:clientData/>"
+            "</xdr:twoCellAnchor>"
+            "</mc:Choice>"
+            "<mc:Fallback/>"
+            "</mc:AlternateContent>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        + "".join(anchors)
+        + "</xdr:wsDr>"
+    )
+
+
+def _build_grid_sheet(grid, colwidths):
+    """grid: list of rows; each row is a list of (value, is_number, style)."""
+    ncols = max((len(r) for r in grid), default=1)
+    nrows = max(len(grid), 1)
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>']
+    out.append(
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+    )
+    out.append(f'<dimension ref="A1:{_col_letter(ncols - 1)}{nrows}"/>')
+    out.append('<sheetViews><sheetView workbookViewId="0"/></sheetViews>')
+    out.append('<sheetFormatPr defaultRowHeight="15"/>')
+    if colwidths:
+        cols = "".join(
+            f'<col min="{i + 1}" max="{i + 1}" width="{w}" customWidth="1"/>'
+            for i, w in enumerate(colwidths)
+        )
+        out.append(f"<cols>{cols}</cols>")
+    out.append("<sheetData>")
+    for ri, row in enumerate(grid, start=1):
+        cells = []
+        for ci, (value, is_num, style) in enumerate(row):
+            ref = f"{_col_letter(ci)}{ri}"
+            sattr = f' s="{style}"' if style else ""
+            if value is None or value == "":
+                cells.append(f'<c r="{ref}"{sattr}/>')
+            elif is_num:
+                cells.append(f'<c r="{ref}"{sattr}><v>{_xesc(value)}</v></c>')
+            else:
+                cells.append(
+                    f'<c r="{ref}"{sattr} t="inlineStr"><is><t xml:space="preserve">'
+                    f"{_xesc(value)}</t></is></c>"
+                )
+        out.append(f'<row r="{ri}">' + "".join(cells) + "</row>")
+    out.append("</sheetData>")
+    out.append("</worksheet>")
+    return "".join(out)
+
+
+def write_xlsx(path, headers, rows, summary_grid, summary_colwidths,
+               slicer_columns, use_slicers=True):
+    """
+    Write the flagged rows as a native Excel Table on the "Flagged Searches"
+    tab (with optional slicers above it) and the stats grid on "Run Summary".
+
+    headers          : list of column names for the data table
+    rows             : list of row lists aligned to headers
+    summary_grid     : grid for the Run Summary sheet (see _build_grid_sheet)
+    slicer_columns   : column names to build slicers for (kept if present)
+    use_slicers      : master switch for slicers
+    """
+    # Resolve requested slicer columns to (name, cache, caption, table_col_id).
+    slicer_defs = []
+    if use_slicers:
+        for col_name in slicer_columns:
+            if col_name in headers:
+                cid = headers.index(col_name) + 1
+                cache = "Slicer_" + re.sub(r"[^0-9A-Za-z_]", "_", col_name)
+                slicer_defs.append((col_name, cache, col_name, cid))
+    has_slicers = bool(slicer_defs)
+
+    table_start_row = 16 if has_slicers else 1
+
+    content_types = _CONTENT_TYPES_HEAD
+    if has_slicers:
+        content_types += _SLICER_CONTENT_TYPES
+        for i in range(len(slicer_defs)):
+            content_types += (
+                f'<Override PartName="/xl/slicerCaches/slicerCache{i + 1}.xml" '
+                'ContentType="application/vnd.ms-excel.slicerCache+xml"/>'
+            )
+    content_types += "</Types>"
+
+    cache_rids = [f"rId{5 + i}" for i in range(len(slicer_defs))]
+
+    parts = {
+        "[Content_Types].xml": content_types,
+        "_rels/.rels": _ROOT_RELS,
+        "xl/workbook.xml": _build_workbook_xml(cache_rids),
+        "xl/_rels/workbook.xml.rels": _build_workbook_rels(len(slicer_defs)),
+        "xl/styles.xml": _STYLES,
+        "xl/theme/theme1.xml": _THEME,
+        "xl/worksheets/sheet1.xml": _build_sheet1(
+            headers, rows, table_start_row, has_slicers
+        ),
+        "xl/worksheets/_rels/sheet1.xml.rels": _build_sheet1_rels(has_slicers),
+        "xl/worksheets/sheet2.xml": _build_grid_sheet(summary_grid, summary_colwidths),
+        "xl/tables/table1.xml": _build_table_xml(headers, table_start_row, len(rows)),
+    }
+    if has_slicers:
+        parts["xl/drawings/drawing1.xml"] = _build_drawing_xml(slicer_defs)
+        parts["xl/slicers/slicer1.xml"] = _build_slicers_xml(slicer_defs)
+        for i, (name, cache, cap, cid) in enumerate(slicer_defs, start=1):
+            parts[f"xl/slicerCaches/slicerCache{i}.xml"] = _build_slicer_cache_xml(
+                cache, cid
+            )
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in parts.items():
+            zf.writestr(name, data)
+
+    return [d[0] for d in slicer_defs]
+
+
+# =============================================================================
 # CORE LOGIC
 # =============================================================================
 
@@ -617,6 +1083,160 @@ def categorize(reason, moderation=None):
     return cats
 
 
+def _fmt_mtime(path):
+    try:
+        ts = os.path.getmtime(path)
+        return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        return ""
+
+
+def _human_secs(seconds):
+    if seconds < 90:
+        return f"{seconds:.1f} s"
+    m, s = divmod(int(seconds), 60)
+    if m < 90:
+        return f"{m}m {s}s"
+    h, m = divmod(m, 60)
+    return f"{h}h {m}m"
+
+
+# Column names we expect in a standard Flock export; used to detect agency name.
+AGENCY_COLUMN_CANDIDATES = ("Org Name", "Organization", "Agency", "Org")
+
+
+def build_summary_grid(stats):
+    """Assemble the Run Summary sheet grid and the terminal readout lines."""
+
+    def txt(v, style=0):
+        return (v, False, style)
+
+    def num(v, style=0):
+        return (v, True, style)
+
+    grid = []
+    grid.append([txt("Flock Audit Log Scan — Run Summary", _ST_TITLE)])
+    grid.append([txt("")])
+
+    # ---- headline key/value block ----
+    reviewed = stats["rows_reviewed"]
+    flagged = stats["flagged_rows"]
+    rate = (flagged / reviewed * 100) if reviewed else 0.0
+    runtime = stats["runtime_s"]
+    rps = (reviewed / runtime) if runtime > 0 else 0.0
+
+    kv = [
+        ("Run date", stats["run_date"]),
+        ("Started", stats["started"]),
+        ("Finished", stats["finished"]),
+        ("Runtime", _human_secs(runtime)),
+        ("Throughput", f"{rps:,.0f} rows/sec"),
+        ("Files scanned", num(stats["files_ok"])),
+        ("Files skipped", num(stats["files_skipped"])),
+        ("Worksheets seen", num(stats["sheets_seen"])),
+        ("Total rows reviewed", num(reviewed)),
+        ("Total flagged rows", num(flagged)),
+        ("Match rate", f"{rate:.2f}%  ({flagged:,} / {reviewed:,})"),
+        ("Warnings", num(len(stats["warnings"]))),
+        ("Errors", num(len(stats["errors"]))),
+    ]
+    for label, value in kv:
+        if isinstance(value, tuple):
+            grid.append([txt(label, _ST_BOLD), value])
+        else:
+            grid.append([txt(label, _ST_BOLD), txt(value)])
+
+    # ---- coverage ----
+    grid.append([txt("")])
+    grid.append([txt("Coverage", _ST_BOLD)])
+    if stats["per_file"]:
+        grid.append([txt("Rows per file (min / avg / max)"),
+                     txt(f'{stats["rows_min"]:,} / {stats["rows_avg"]:,.0f} / {stats["rows_max"]:,}')])
+        grid.append([txt("Largest file"),
+                     txt(f'{stats["biggest_file"]} ({stats["rows_max"]:,} rows)')])
+
+    # ---- warnings ----
+    grid.append([txt("")])
+    grid.append([txt(f'Warnings ({len(stats["warnings"])})', _ST_BOLD)])
+    if stats["warnings"]:
+        for w in stats["warnings"]:
+            grid.append([txt("  • " + w)])
+    else:
+        grid.append([txt("  none")])
+
+    # ---- errors ----
+    grid.append([txt("")])
+    grid.append([txt(f'Errors ({len(stats["errors"])})', _ST_BOLD)])
+    if stats["errors"]:
+        for fname, msg in stats["errors"]:
+            grid.append([txt("  • " + fname), txt(msg)])
+    else:
+        grid.append([txt("  none")])
+
+    # ---- per-file breakdown table ----
+    grid.append([txt("")])
+    grid.append([txt("Per-file breakdown", _ST_BOLD)])
+    grid.append([
+        txt("File", _ST_HEADER), txt("Tabs", _ST_HEADER),
+        txt("Rows reviewed", _ST_HEADER), txt("Flagged", _ST_HEADER),
+        txt("Status", _ST_HEADER), txt("Last modified", _ST_HEADER),
+    ])
+    for pf in stats["per_file"]:
+        grid.append([
+            txt(pf["fname"]),
+            num(pf["sheet_count"]) if pf["sheet_count"] else txt(""),
+            num(pf["rows"]),
+            num(pf["flagged"]),
+            txt(pf["status"]),
+            txt(pf["mtime"]),
+        ])
+
+    # ---- category breakdown table ----
+    grid.append([txt("")])
+    grid.append([txt("Category breakdown (rows can appear in multiple categories)", _ST_BOLD)])
+    grid.append([txt("Category", _ST_HEADER), txt("Flagged rows", _ST_HEADER)])
+    for cat, count in sorted(stats["category_counts"].items(), key=lambda x: -x[1]):
+        grid.append([txt(cat), num(count)])
+
+    colwidths = [46, 8, 15, 10, 26, 16]
+    return grid, colwidths
+
+
+def print_readout(stats):
+    """Condensed terminal version of the Run Summary."""
+    reviewed = stats["rows_reviewed"]
+    flagged = stats["flagged_rows"]
+    rate = (flagged / reviewed * 100) if reviewed else 0.0
+    runtime = stats["runtime_s"]
+    rps = (reviewed / runtime) if runtime > 0 else 0.0
+
+    print(f"\n{'=' * 60}")
+    print("RUN SUMMARY")
+    print(f"{'=' * 60}")
+    print(f"Files scanned:     {stats['files_ok']:,}   |  Skipped: {stats['files_skipped']:,}")
+    print(f"Worksheets seen:   {stats['sheets_seen']:,}")
+    print(f"Rows reviewed:     {reviewed:,}")
+    print(f"Flagged rows:      {flagged:,}")
+    print(f"Match rate:        {rate:.2f}%")
+    print(f"Runtime:           {_human_secs(runtime)}  ({rps:,.0f} rows/sec)")
+    print(f"Warnings:          {len(stats['warnings'])}")
+    print(f"Errors:            {len(stats['errors'])}")
+
+    if stats["warnings"]:
+        print("\nWarnings:")
+        for w in stats["warnings"]:
+            print(f"  ! {w}")
+    if stats["errors"]:
+        print("\nErrors:")
+        for fname, msg in stats["errors"]:
+            print(f"  x {fname}: {msg}")
+
+    if stats["category_counts"]:
+        print("\nCategory breakdown (rows can appear in multiple categories):")
+        for cat, count in sorted(stats["category_counts"].items(), key=lambda x: -x[1]):
+            print(f"  {count:7,d}  {cat}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=(
@@ -633,15 +1253,27 @@ def main():
     )
     parser.add_argument(
         "--output",
-        default="FLAGGED_SEARCHES.csv",
-        help="Output filename (default: FLAGGED_SEARCHES.csv)",
+        default="FLAGGED_SEARCHES.xlsx",
+        help=(
+            "Output filename. Extension picks the format: .xlsx (default) "
+            "writes a formatted workbook with a table, slicers, and a Run "
+            "Summary tab; .csv writes a plain CSV."
+        ),
     )
     parser.add_argument(
         "--all-rows",
         action="store_true",
         help="Write all rows, not just flagged ones (Flag_Category blank if no match)",
     )
+    parser.add_argument(
+        "--no-slicers",
+        action="store_true",
+        help="For .xlsx output, build the table without slicers.",
+    )
     args = parser.parse_args()
+
+    start_perf = time.perf_counter()
+    start_dt = datetime.datetime.now()
 
     input_dirs = [d for d in args.input if os.path.isdir(d)]
     if not input_dirs:
@@ -649,57 +1281,117 @@ def main():
         sys.exit(1)
 
     output_basename = os.path.basename(args.output)
-    input_files = list(find_input_files(input_dirs, exclude_names=[output_basename, "FLAGGED_SEARCHES.csv"]))
+    is_xlsx_output = args.output.lower().endswith(".xlsx")
+    input_files = list(
+        find_input_files(
+            input_dirs,
+            exclude_names=[output_basename, "FLAGGED_SEARCHES.csv", "FLAGGED_SEARCHES.xlsx"],
+        )
+    )
     if not input_files:
         print(f"No .csv or .xlsx files found in: {input_dirs}", file=sys.stderr)
         sys.exit(1)
 
     print(f"Scanning {len(input_files)} file(s) ...")
 
-    output_rows = []
-    output_headers = None
+    output_rows = []          # list of dicts (union of columns)
+    output_headers = None     # ["Source_File", "Flag_Category"] + union headers
     category_counts = Counter()
     files_ok = 0
     files_skipped = 0
+    sheets_seen = 0
+    total_rows_reviewed = 0
+    warnings = []
+    errors = []
+    per_file = []
+    header_signatures = Counter()  # to detect odd column layouts
 
     for filepath in input_files:
         fname = os.path.basename(filepath)
+        mtime = _fmt_mtime(filepath)
+        sheet_count = 1
+
         try:
             reader = iter_rows(filepath)
             raw_headers = next(reader, None)
             if raw_headers is None:
+                sheets_seen += 1
                 files_skipped += 1
+                per_file.append({
+                    "fname": fname, "sheet_count": sheet_count, "rows": 0,
+                    "flagged": 0, "status": "skipped (empty)", "mtime": mtime,
+                })
                 continue
 
             headers = [h.strip() for h in raw_headers]
+
+            # Skip our own previous output files, even if renamed: they carry a
+            # Flag_Category column. Prevents re-ingesting one run's results into
+            # the next. (Silent — these were never intended as inputs.)
+            if col_index(headers, "Flag_Category") is not None:
+                continue
+
+            # Count worksheets and warn on multi-tab workbooks — only for files
+            # we're actually going to scan.
+            if filepath.lower().endswith(".xlsx"):
+                names = xlsx_sheet_names(filepath)
+                sheet_count = len(names) if names else 1
+                if sheet_count > 1:
+                    warnings.append(
+                        f"{fname} has {sheet_count} worksheets "
+                        f"({', '.join(names)}); only the first (\"{names[0]}\") was scanned."
+                    )
+            sheets_seen += sheet_count
+
             reason_col = col_index(headers, "reason")
             mod_col = col_index(headers, "moderation")
 
             if reason_col is None:
                 print(f"  SKIP (no Reason column): {fname}")
                 files_skipped += 1
+                warnings.append(f"{fname} has no 'Reason' column and was skipped.")
+                per_file.append({
+                    "fname": fname, "sheet_count": sheet_count, "rows": 0,
+                    "flagged": 0, "status": "skipped (no Reason col)", "mtime": mtime,
+                })
                 continue
+
+            header_signatures[tuple(headers)] += 1
 
             if output_headers is None:
                 output_headers = ["Source_File", "Flag_Category"] + headers
+            else:
+                # Extend the union with any columns this file introduces.
+                for h in headers:
+                    if h not in output_headers:
+                        output_headers.append(h)
 
             files_ok += 1
             flagged_in_file = 0
+            rows_in_file = 0
 
             for row in reader:
+                rows_in_file += 1
                 if len(row) <= reason_col:
                     continue
                 reason = row[reason_col].strip()
-                if not reason or reason == "***":
-                    continue
-
                 moderation = (
                     row[mod_col].strip()
                     if mod_col is not None and len(row) > mod_col
                     else None
                 )
+                has_reason = bool(reason) and reason != "***"
+                has_mod = bool(moderation and moderation.strip())
 
-                cats = categorize(reason, moderation)
+                # A redacted/blank reason has nothing to match; keep it only if
+                # it carries a vendor moderation note, or under --all-rows.
+                if not has_reason and not has_mod and not args.all_rows:
+                    continue
+
+                if has_reason:
+                    cats = categorize(reason, moderation)
+                else:
+                    cats = ["Vendor Moderation Note"] if has_mod else []
 
                 if cats or args.all_rows:
                     padded = list(row) + [""] * max(0, len(headers) - len(row))
@@ -714,30 +1406,115 @@ def main():
                         category_counts[cat] += 1
                     flagged_in_file += 1
 
-            print(f"  {fname}: {flagged_in_file} flagged")
+            total_rows_reviewed += rows_in_file
+            per_file.append({
+                "fname": fname, "sheet_count": sheet_count, "rows": rows_in_file,
+                "flagged": flagged_in_file, "status": "ok", "mtime": mtime,
+            })
+            print(f"  {fname}: {flagged_in_file} flagged  ({rows_in_file:,} rows)")
 
         except Exception as exc:
             print(f"  ERROR reading {fname}: {exc}", file=sys.stderr)
             files_skipped += 1
+            errors.append((fname, str(exc)))
+            per_file.append({
+                "fname": fname, "sheet_count": sheet_count, "rows": 0,
+                "flagged": 0, "status": "error", "mtime": mtime,
+            })
+
+    # Detect odd column layouts: files whose header set differs from the
+    # most common ("standard") layout across all readable files.
+    if len(header_signatures) > 1:
+        standard = header_signatures.most_common(1)[0][0]
+        for sig, count in header_signatures.items():
+            if sig != standard:
+                warnings.append(
+                    f"{count} file(s) have a different column layout than the "
+                    f"majority ({len(sig)} columns vs {len(standard)}); "
+                    "columns were merged by name into the output."
+                )
+
+    # Coverage stats.
+    row_counts = [pf["rows"] for pf in per_file if pf["status"] == "ok"]
+    if row_counts:
+        rows_min = min(row_counts)
+        rows_max = max(row_counts)
+        rows_avg = sum(row_counts) / len(row_counts)
+        biggest = max(
+            (pf for pf in per_file if pf["status"] == "ok"),
+            key=lambda p: p["rows"],
+        )["fname"]
+    else:
+        rows_min = rows_max = 0
+        rows_avg = 0.0
+        biggest = "-"
+
+    end_perf = time.perf_counter()
+    end_dt = datetime.datetime.now()
+
+    stats = {
+        "run_date": start_dt.strftime("%Y-%m-%d"),
+        "started": start_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "finished": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "runtime_s": end_perf - start_perf,
+        "files_ok": files_ok,
+        "files_skipped": files_skipped,
+        "sheets_seen": sheets_seen,
+        "rows_reviewed": total_rows_reviewed,
+        "flagged_rows": len(output_rows),
+        "warnings": warnings,
+        "errors": errors,
+        "per_file": per_file,
+        "category_counts": category_counts,
+        "rows_min": rows_min,
+        "rows_max": rows_max,
+        "rows_avg": rows_avg,
+        "biggest_file": biggest,
+    }
 
     if not output_rows:
-        print("\nNo flagged rows found.")
+        print_readout(stats)
+        print("\nNo flagged rows found — no output file written.")
         return
 
-    with open(args.output, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(
-            f, fieldnames=output_headers, extrasaction="ignore"
+    # ---- write output ----
+    if is_xlsx_output:
+        rows_as_lists = [
+            [r.get(h, "") for h in output_headers] for r in output_rows
+        ]
+        # pick the agency column, if any, for a slicer
+        slicer_cols = ["Flag_Category"]
+        for cand in AGENCY_COLUMN_CANDIDATES:
+            if cand in output_headers:
+                slicer_cols.append(cand)
+                break
+        summary_grid, colwidths = build_summary_grid(stats)
+        built = write_xlsx(
+            args.output,
+            output_headers,
+            rows_as_lists,
+            summary_grid,
+            colwidths,
+            slicer_cols,
+            use_slicers=not args.no_slicers,
         )
-        writer.writeheader()
-        writer.writerows(output_rows)
+        slicer_note = (
+            f"  Slicers:  {', '.join(built)}" if built else "  Slicers:  none"
+        )
+    else:
+        with open(args.output, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(
+                f, fieldnames=output_headers, extrasaction="ignore"
+            )
+            writer.writeheader()
+            writer.writerows(output_rows)
+        slicer_note = None
 
-    print(f"\n{'=' * 60}")
-    print(f"Files scanned: {files_ok}  |  Skipped: {files_skipped}")
-    print(f"Flagged rows:  {len(output_rows):,}")
-    print(f"Output:        {args.output}")
-    print(f"\nCategory breakdown (rows can appear in multiple categories):")
-    for cat, count in sorted(category_counts.items(), key=lambda x: -x[1]):
-        print(f"  {count:7,d}  {cat}")
+    print_readout(stats)
+    print(f"\nOutput:            {args.output}")
+    if is_xlsx_output:
+        print("  Tabs:     Flagged Searches, Run Summary")
+        print(slicer_note)
 
 
 if __name__ == "__main__":
