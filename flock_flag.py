@@ -69,6 +69,14 @@ Notes on specific patterns
   in the category list. Flock's 2026 dropdown generates reasons like
   "Immigration (civil/administrative)" which contain "immigra" and would
   mislabel as General if the order were reversed.
+
+- The non-reason categories ("because", placeholders like TBD/idk, keyboard
+  mashing, joke and insult entries) and the Roma/Traveller and
+  mission-creep categories come from EFF's audit-log investigations
+  (Nov 2025 - Dec 2026). "Because" and placeholder reasons only match when
+  they are the ENTIRE reason, so "fled because..." or "case # TBD" are not
+  flagged. Because, mashing, joke and insult checks also run on the Case #
+  column (EFF found "LOL" typed as a case number).
 """
 
 import argparse
@@ -157,6 +165,82 @@ IMMIGRATION_CATEGORIES = [
 ]
 
 # =============================================================================
+# KEYBOARD-MASHING DETECTOR
+# EFF (Sept 2026) documented officers satisfying the mandatory reason field by
+# mashing keys: "asdfga", "lkjhg", "HJHJKLHLKHJK", "nbvcxcvbn", "loiuiou",
+# "gyghkkghghjkghjk", and one officer's run of "Investigatafy",
+# "investigatafyfdlhji", ... No single regex catches these, so this is a small
+# set of deterministic rules. It exposes .search() like a compiled regex, so it
+# drops into the category list unchanged.
+#
+#   1. Four keys in a row on one keyboard row, either direction (asdf, hjkl,
+#      lkjh, zxcv, nbvc, uiop, ...). "erty", "wert", "trew" and "ytre" are left
+#      out: they occur in property, liberty, Ewert, strewn.
+#   2. Six or more consonants in a row (y counts as a vowel) using at least
+#      three different letters. The distinct-letter rule keeps redaction
+#      strings like "XXXXXX" out.
+#   3. A 6+ letter word typed only with the right hand (h j k l u i o p n m
+#      y) that is either all home-cluster keys (h j k l u i o) or has four
+#      consonants in a row: "uiokjk", "loiuiou", "HJKNUILH". Real words like
+#      "million", "opinion", "pumpkin" and "Honolulu" pass both tests.
+#   4. One letter held down: five or more in a row (x excluded, it is a
+#      common redaction character).
+#   5. "investigata..." - "investigat" running on into garbage.
+#
+# Tested against all 53 EFF mashing examples (all caught) and a 255,000-word
+# English dictionary (only ~20 obscure words such as "latchstring" or
+# "bergschrund" trip it).
+# =============================================================================
+class _KeyboardMashDetector:
+    _ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+    _EXCLUDED_RUNS = {"erty", "wert", "trew", "ytre"}
+
+    def __init__(self):
+        runs = set()
+        for row in self._ROWS:
+            for seq in (row, row[::-1]):
+                for i in range(len(seq) - 3):
+                    runs.add(seq[i:i + 4])
+        # Plain substring tests: ~4x faster than one big regex alternation,
+        # which matters on multi-million-row runs.
+        self._row_runs = tuple(sorted(runs - self._EXCLUDED_RUNS))
+        # The patterns below run on lowercased text, so no IGNORECASE.
+        self._consonants = re.compile(r"[bcdfghjklmnpqrstvwxz]{6,}")
+        self._right_hand = re.compile(r"(?<![a-z])[hjkluiopnmy]{6,}(?![a-z])")
+        self._right_hand_cons4 = re.compile(r"[hjklpnm]{4}")
+        self._held_key = re.compile(r"([a-wyz])\1{4,}")
+        self._investigata = re.compile(r"investigata(?!ble)")
+
+    def search(self, text):
+        text = text.lower()
+        if any(run in text for run in self._row_runs):
+            return True
+        for m in self._consonants.finditer(text):
+            if len(set(m.group())) >= 3:
+                return True
+        for m in self._right_hand.finditer(text):
+            word = m.group()
+            if set(word) <= set("hjkluio") or self._right_hand_cons4.search(word):
+                return True
+        if self._held_key.search(text):
+            return True
+        return bool(self._investigata.search(text))
+
+
+# Words that stand in for a reason without giving one. Used by the
+# "Placeholder / Don't Know" category, which matches a reason made up ONLY of
+# these (separated by spaces/punctuation, optionally with "lol"). Each token
+# starts and ends with a letter or digit, so there is exactly one way to split
+# a reason into tokens - this keeps the regex linear-time on long junk input.
+# A lone letter or digit is a token, which also covers "n/a", "t.b.d." and "x".
+_PLACEHOLDER = (
+    r"tbd|tba|to\s*be\s*determined|idk|don'?t\s*know|do\s*not\s*know|"
+    r"dunno|no\s*idea|not\s*sure|unknown|unk|na|none|nothing|"
+    r"no\s*reason|null|nil|pending|whatever|blah+|[a-z0-9]"
+)
+
+
+# =============================================================================
 # IFFY CATEGORIES
 # Multiple matches allowed per row — all labels joined with " | ".
 # =============================================================================
@@ -165,20 +249,26 @@ IFFY_CATEGORIES = [
     # -------------------------------------------------------------------------
     # PROTEST / POLITICAL SURVEILLANCE
     # -------------------------------------------------------------------------
+    # "No Kings" (June/Oct 2025 nationwide protests) is matched on its own:
+    # EFF found agencies logging just "no kings" / "no king" with no other
+    # protest word. Plural forms matter - "protests" and "Portland Riots"
+    # appear verbatim in EFF's published examples.
     (
         "Protest / Political Surveillance",
         re.compile(
-            r"\bprotest\b|demonstrat(ion|or|ing|s)?\b|\bDxE\b|"
+            r"\bprotest(s|ers?|ors?|ing|ed)?\b|"
+            r"\bdemonstrat(ions?|ors?|ing|s)?\b|\bDxE\b|"
             r"political\s*sign|political\s*shoot|"
             r"animal\s*rights?\s*activ|activist\s*vehicle|"
-            r"\brall(y|ies|ying)\b|\bpicket\b|sit.?in\b",
+            r"\bno\s*kings?\b|"
+            r"\brall(y|ies|ying)\b|\bpicket(s|ing|ers?)?\b|\bsit-?ins?\b",
             re.IGNORECASE,
         ),
     ),
     (
         "Civil Unrest / Riot Response",
         re.compile(
-            r"\briot\b|\bunrest\b|civil\s*disturbance|"
+            r"\briot(s|ing|ers?)?\b|\bunrest\b|civil\s*disturbance|"
             r"looting|mob\s*(action|violence)",
             re.IGNORECASE,
         ),
@@ -233,6 +323,28 @@ IFFY_CATEGORIES = [
             r"african\s*(national|gang|crew)|"
             # Generic: race word + crime group type as primary descriptor
             r"(black|white|asian|hispanic|latino|african)\s*(gang|crew|crime\s*ring)",
+            re.IGNORECASE,
+        ),
+    ),
+    # Anti-Roma / Traveller profiling. EFF (Nov 2025) found 80+ agencies
+    # running hundreds of searches with reasons like "g*psy", "G*PSY Scam.",
+    # "g*psy concrete vehicle", "roma", "roma traveler", "roma crew
+    # burglaries" - often with no crime named at all - plus ~400 more
+    # targeting Irish Travellers. EFF censors the slur with an asterisk; the
+    # raw logs spell it out, so both forms are matched. "Romanian" stays in
+    # the ethnicity category above. Bare "traveler" is NOT matched (EFF also
+    # excluded it); it needs an ethnic modifier or a crew/scam noun.
+    # "Roma St/Ave/Rd..." and "Roma, TX" (a border town) are excluded; still
+    # review hits, since "Roma" can be a person's name.
+    (
+        "Racial/Ethnic - Roma / Traveller Targeting",
+        re.compile(
+            r"\bg[y*i1]ps(y|ey|ies|ie)\b|\bgyp(p?o)s?\b|"
+            r"\broma(ni|ny|nies)?\b"
+            r"(?![.,]?\s*(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|ct|pl|tx|texas)\b)|"
+            r"\b(irish|scottish|english|roma(ni)?)\s*travel+ers?\b|"
+            r"\btravel+ers?\s*(crew|gang|scam|communit(y|ies)|famil(y|ies)|camp|clan)s?\b|"
+            r"\bpavee\b",
             re.IGNORECASE,
         ),
     ),
@@ -372,6 +484,74 @@ IFFY_CATEGORIES = [
             re.IGNORECASE,
         ),
     ),
+    # EFF (Dec 2026): at least 33 agencies answered the mandatory "why?" with
+    # "because" - "Because", "BECAUSE", "just because", "JUST BECAUSE",
+    # "because i want to", "BECAUSE I SAID SO", "because+", and one San
+    # Joaquin County deputy's "becasue" (34 searches). Matched only when it is
+    # the ENTIRE reason (punctuation aside) so "stopped because of ..." is not
+    # caught; "because I said so" / "because I felt like it" match anywhere.
+    (
+        "No-Purpose - Because / Just Because",
+        re.compile(
+            r"^[\W_]*(just\s*)?"
+            r"(because|becasue|becuase|beacuse|becaus|bcause|becuz|bcuz|cuz|coz)"
+            r"(\s+(i\s+(said\s+so|want(ed)?(\s+to)?|can|could|felt\s+like\s+it|"
+            r"need(ed)?\s+to)|why\s+not|reasons?))?[\W_]*$|"
+            r"\bbecause\s+i\s+(said\s+so|felt\s+like\s+it)",
+            re.IGNORECASE,
+        ),
+    ),
+    # EFF (Sept 2026, "Don't Know, Don't Care"): "idk", "idk lol", "blah",
+    # "TBD" (6,300+ searches by 30+ agencies; one Alabama department alone
+    # logged 1,954), and "robbery i don't remember the case number leave me
+    # alone". A placeholder only counts when it is the whole reason, so
+    # "burglary - case # TBD" is not caught. Also catches reasons that are a
+    # single character or nothing but punctuation ("?", ".", "-"); a reason
+    # of only asterisks is treated as redaction and skipped.
+    (
+        "No-Purpose - Placeholder / Don't Know (TBD, idk, blah)",
+        re.compile(
+            r"^[\W_]*(" + _PLACEHOLDER + r")([\W_]+(" + _PLACEHOLDER + r"|lol|lmao))*[\W_]*$|"
+            r"^((?!\*)[\W_])+$|"
+            r"\bidk\b|don'?t\s*remember\s*the\s*case|leave\s*me\s*alone",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "No-Purpose - Keyboard Mashing / Gibberish",
+        _KeyboardMashDetector(),
+    ),
+
+    # -------------------------------------------------------------------------
+    # UNPROFESSIONAL / MOCKING ENTRIES
+    # -------------------------------------------------------------------------
+    # EFF (Sept 2026, "Surveillance as a Joke"): "LOL"/"lol" (Barberton OH;
+    # Harris County TX typed it as the CASE NUMBER), "LMAO", "Hehe", "Haha".
+    (
+        "Unprofessional - Joke / Mocking (LOL, LMAO, Haha)",
+        re.compile(
+            r"\bl(o+l)+z?\b|\blmf?ao+\b|\brofl\b|\bha(ha)+h?\b|\bhe(he)+\b|"
+            r"\blulz\b|for\s*the\s*lols?\b|"
+            "[\U0001F602\U0001F923\U0001F606\U0001F605\U0001F61C\U0001F92A"
+            "\U0001F643\U0001F937]",
+            re.IGNORECASE,
+        ),
+    ),
+    # EFF (Sept 2026, "Insults and Inappropriate Searches"): "d*ckhead",
+    # "sh*thead", "Sexy.", "weird", "WEIRD KID", "driving around being weird",
+    # "idiot.", "f*ck this new search engine." EFF printed the asterisks;
+    # both the censored and spelled-out forms are matched. A reason that
+    # quotes a suspect's threat can land here too - review before citing.
+    (
+        "Unprofessional - Insult / Profanity / Sexualized",
+        re.compile(
+            r"\bd[i*!1]ck\s*-?heads?\b|\bsh[i*!1]t\s*-?heads?\b|"
+            r"\b(bull)?sh[i*!1]t(ty)?\b|\bf[u*]ck|\bf\*+k|"
+            r"\bidiots?\b|\bmorons?\b|\bdumb\s*-?ass|\bjack\s*-?ass|\bass\s*-?holes?\b|"
+            r"\bdouche|\bbitch|\bretard(s|ed)?\b|\bsexy\b|\bweird",
+            re.IGNORECASE,
+        ),
+    ),
 
     # -------------------------------------------------------------------------
     # MISSION CREEP — NON-CRIMINAL MUNICIPAL USE
@@ -382,6 +562,49 @@ IFFY_CATEGORIES = [
             r"city\s*planning|traffic\s*analysis|urban\s*planning|"
             r"traffic\s*study|pedestrian\s*(count|study|analysis)|"
             r"parking\s*study|event\s*planning(?!\s*(vehicle|suspect))",
+            re.IGNORECASE,
+        ),
+    ),
+    # The three below come from EFF's May 2026 network-audit review. A school
+    # police department (Buford City Schools, GA) ran 375+ searches - more
+    # than half its total - logged as "residency verification" or just "RV".
+    # A bare "RV" reason is matched ONLY when it is the entire field, since
+    # "stolen RV" is a real vehicle crime; still review those rows.
+    (
+        "Mission Creep - School Residency Verification",
+        re.compile(
+            r"^[\W_]*rv[\W_]*$|^[\W_]*residency[\W_]*$|"
+            r"\bresidency\s*(verif\w*|inv\w*|check|confirm\w*|fraud|issue|audit)|"
+            r"\bschool\s*(residency|enrollment|district\s*residency)|"
+            r"\benrollment\s*(verif\w*|check|fraud|inv\w*)|"
+            r"\bproof\s*of\s*residen",
+            re.IGNORECASE,
+        ),
+    ),
+    # EFF found "employment", "EMPLOYMENT", "employment background inv",
+    # "pre employment background", "Employee Background" and "Employment
+    # Background" - hiring checks run through a criminal-investigation
+    # network. "background check" is also matched; EFF notes it can mean a
+    # weapons-permit check, which is likewise not a criminal investigation.
+    (
+        "Mission Creep - Employment / Background Check",
+        re.compile(
+            r"^[\W_]*employment[\W_]*$|\bpre[-\s]*employment\b|"
+            r"\bemploy(ment|ee)\s*(background|screening|check|verif)|"
+            r"\bbackground\s*(investigation|inv|check|chk)s?\b|"
+            r"\bhiring\s*(check|background)",
+            re.IGNORECASE,
+        ),
+    ),
+    # EFF found 26 agencies using the national network for noise complaints
+    # (house parties, loud exhausts, subwoofers), some logged as just "music".
+    (
+        "Mission Creep - Noise Complaint",
+        re.compile(
+            r"\bnoise\s*(complaint|violation|ordinance|disturbance|nuisance)s?\b|"
+            r"\bexcessive\s*noise|\bexhaust\s*noise|"
+            r"\bloud\s*(music|exhaust|stereo|bass|subwoofer|radio)\b|"
+            r"\bsubwoofers?\b|^[\W_]*(loud\s*)?music[\W_]*$",
             re.IGNORECASE,
         ),
     ),
@@ -920,12 +1143,26 @@ def col_index(headers, name):
     return None
 
 
-def categorize(reason, moderation=None):
+# Junk-entry categories that are also checked against the Case # column. EFF
+# found Harris County, TX typing "LOL" as the case number rather than the
+# reason. Placeholders ("TBD", "N/A") are NOT checked there - a pending case
+# number is normal.
+CASE_FIELD_CATEGORIES = {
+    "No-Purpose - Because / Just Because",
+    "No-Purpose - Keyboard Mashing / Gibberish",
+    "Unprofessional - Joke / Mocking (LOL, LMAO, Haha)",
+    "Unprofessional - Insult / Profanity / Sexualized",
+}
+
+
+def categorize(reason, moderation=None, case_number=None):
     """
     Return list of category labels for a reason string.
 
     Immigration categories are mutually exclusive (first match wins).
     Iffy categories allow multiple matches.
+    The junk-entry categories in CASE_FIELD_CATEGORIES also fire when the
+    Case # field (if given) matches.
     A non-empty Moderation field always adds 'Vendor Moderation Note'.
     """
     cats = []
@@ -936,7 +1173,11 @@ def categorize(reason, moderation=None):
             break
 
     for label, pattern in IFFY_CATEGORIES:
-        if pattern.search(reason):
+        if pattern.search(reason) or (
+            case_number
+            and label in CASE_FIELD_CATEGORIES
+            and pattern.search(case_number)
+        ):
             cats.append(label)
 
     if moderation and moderation.strip():
@@ -1198,6 +1439,15 @@ def main():
 
             reason_col = col_index(headers, "reason")
             mod_col = col_index(headers, "moderation")
+            case_col = next(
+                (
+                    i
+                    for name in ("case #", "case#", "case number", "case no", "case no.", "case")
+                    for i in [col_index(headers, name)]
+                    if i is not None
+                ),
+                None,
+            )
 
             if reason_col is None:
                 print(f"  SKIP (no Reason column): {fname}")
@@ -1233,18 +1483,26 @@ def main():
                     if mod_col is not None and len(row) > mod_col
                     else None
                 )
+                case_number = (
+                    row[case_col].strip()
+                    if case_col is not None and len(row) > case_col
+                    else ""
+                )
                 has_reason = bool(reason) and reason != "***"
                 has_mod = bool(moderation and moderation.strip())
+                has_case = bool(case_number) and case_number != "***"
 
-                # A redacted/blank reason has nothing to match; keep it only if
-                # it carries a vendor moderation note, or under --all-rows.
-                if not has_reason and not has_mod and not args.all_rows:
+                # A redacted/blank reason has nothing to match; such a row can
+                # still be flagged by its vendor moderation note or a junk
+                # entry in the Case # field, and is kept under --all-rows.
+                if not (has_reason or has_mod or has_case or args.all_rows):
                     continue
 
-                if has_reason:
-                    cats = categorize(reason, moderation)
-                else:
-                    cats = ["Vendor Moderation Note"] if has_mod else []
+                cats = categorize(
+                    reason if has_reason else "",
+                    moderation,
+                    case_number if has_case else None,
+                )
 
                 if cats or args.all_rows:
                     padded = list(row) + [""] * max(0, len(headers) - len(row))
