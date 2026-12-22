@@ -1,0 +1,146 @@
+// Classifier: the JavaScript twin of categorize() in flock_flag.py.
+//
+// Every pattern comes from rules.js, which tools/export_rules.py generates
+// from flock_flag.py. The only logic duplicated here is categorize() itself
+// and the keyboard-mashing detector's few rules; tests/test_parity.mjs runs
+// both implementations over the same strings and fails on any difference.
+
+import { RULESET, RULES_VERSION } from "./rules.js";
+
+export { RULES_VERSION };
+export const MODERATION_LABEL = RULESET.moderationLabel;
+export const CATEGORY_DOCS = RULESET.docs;
+
+class KeyboardMashDetector {
+  constructor(p) {
+    this.rowRuns = p.rowRuns;
+    this.consonants = new RegExp(p.consonants, "g");
+    this.rightHand = new RegExp(p.rightHand, "g");
+    this.rightHandCons4 = new RegExp(p.rightHandCons4);
+    this.heldKey = new RegExp(p.heldKey);
+    this.investigata = new RegExp(p.investigata);
+    this.homeCluster = new Set(p.homeCluster);
+    this.minDistinct = p.minDistinctConsonants;
+  }
+
+  test(text) {
+    text = text.toLowerCase();
+    for (const run of this.rowRuns) if (text.includes(run)) return true;
+    for (const m of text.matchAll(this.consonants)) {
+      if (new Set(m[0]).size >= this.minDistinct) return true;
+    }
+    for (const m of text.matchAll(this.rightHand)) {
+      const word = m[0];
+      let home = true;
+      for (const ch of word) if (!this.homeCluster.has(ch)) { home = false; break; }
+      if (home || this.rightHandCons4.test(word)) return true;
+    }
+    if (this.heldKey.test(text)) return true;
+    return this.investigata.test(text);
+  }
+}
+
+const caseField = new Set(RULESET.caseFieldCategories);
+const mash = new KeyboardMashDetector(RULESET.keyboardMash);
+
+function compile(rule) {
+  let test;
+  if (rule.detector === "keyboardMash") test = (s) => mash.test(s);
+  else {
+    const re = new RegExp(rule.source, rule.flags);
+    test = (s) => re.test(s);
+  }
+  return { label: rule.label, test, caseField: caseField.has(rule.label) };
+}
+
+const IMMIGRATION = RULESET.rules.filter((r) => r.group === "immigration").map(compile);
+const IFFY = RULESET.rules.filter((r) => r.group === "iffy").map(compile);
+
+/** Every label in the order flock_flag.py checks them (moderation last). */
+export const ALL_LABELS = [...IMMIGRATION, ...IFFY].map((r) => r.label).concat(MODERATION_LABEL);
+export const IMMIGRATION_LABELS = new Set(IMMIGRATION.map((r) => r.label));
+
+// Case numbers made only of digits and punctuation can never match a
+// junk-entry category (they all need letters or an emoji), so skip them.
+const PLAIN_CASE = /^[0-9\s\-\/#.:,_()]*$/;
+
+/**
+ * A memoizing categorize() for the scan loop. Same answers as categorize()
+ * (tests/test_parity.mjs checks both), but each distinct reason and case
+ * number is classified once. Real audit logs repeat the same reasons
+ * thousands of times, so this is most of the scan's speed.
+ * The returned arrays are shared: treat them as read-only.
+ */
+export function createCategorizer({ maxEntries = 250000 } = {}) {
+  const reasonCache = new Map(); // reason -> [immigrationIndex, iffyIndices[]]
+  const caseCache = new Map(); // case number -> iffyIndices[] (case-field rules only)
+  const labelCache = new Map(); // "imm|i,j,k" -> labels[]
+
+  function reasonHits(reason) {
+    let hit = reasonCache.get(reason);
+    if (hit) return hit;
+    let imm = -1;
+    for (let i = 0; i < IMMIGRATION.length; i++) if (IMMIGRATION[i].test(reason)) { imm = i; break; }
+    const iffy = [];
+    for (let i = 0; i < IFFY.length; i++) if (IFFY[i].test(reason)) iffy.push(i);
+    hit = [imm, iffy];
+    if (reasonCache.size >= maxEntries) reasonCache.clear();
+    reasonCache.set(reason, hit);
+    return hit;
+  }
+
+  function caseHits(caseNumber) {
+    if (PLAIN_CASE.test(caseNumber)) return null;
+    let hit = caseCache.get(caseNumber);
+    if (hit) return hit;
+    hit = [];
+    for (let i = 0; i < IFFY.length; i++) if (IFFY[i].caseField && IFFY[i].test(caseNumber)) hit.push(i);
+    if (caseCache.size >= maxEntries) caseCache.clear();
+    caseCache.set(caseNumber, hit);
+    return hit;
+  }
+
+  function labels(imm, iffy) {
+    const key = imm + "|" + iffy.join(",");
+    let out = labelCache.get(key);
+    if (!out) {
+      out = [];
+      if (imm !== -1) out.push(IMMIGRATION[imm].label);
+      for (const i of iffy) out.push(IFFY[i].label);
+      labelCache.set(key, out);
+    }
+    return out;
+  }
+
+  return function categorizeCached(reason, moderation, caseNumber) {
+    const [imm, iffy] = reasonHits(reason);
+    let idx = iffy;
+    const extra = caseNumber ? caseHits(caseNumber) : null;
+    if (extra && extra.length) {
+      const merged = new Set(iffy);
+      for (const i of extra) merged.add(i);
+      idx = [...merged].sort((a, b) => a - b);
+    }
+    const out = labels(imm, idx);
+    if (moderation && moderation.trim()) return out.concat(MODERATION_LABEL);
+    return out;
+  };
+}
+
+/**
+ * Category labels for one row. Mirrors flock_flag.categorize():
+ * immigration labels are mutually exclusive (first match wins), the rest
+ * stack; junk-entry categories also look at the Case # field; any
+ * moderation text adds the vendor-moderation label.
+ */
+export function categorize(reason, moderation, caseNumber) {
+  const cats = [];
+  for (const r of IMMIGRATION) {
+    if (r.test(reason)) { cats.push(r.label); break; }
+  }
+  for (const r of IFFY) {
+    if (r.test(reason) || (caseNumber && r.caseField && r.test(caseNumber))) cats.push(r.label);
+  }
+  if (moderation && moderation.trim()) cats.push(MODERATION_LABEL);
+  return cats;
+}

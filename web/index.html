@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flock audit log scanner</title>
+<meta name="claude:search" content="A FinePrint tool that scans Flock Safety license plate reader audit logs in the browser. People drop in CSV, Excel or zip exports from a public records request, watch the scan run live, and get the flagged searches by category and agency, with Excel and CSV downloads and an option to send results to FinePrint. Plain white page with a yellow key-figure panel and bar charts.">
+<meta name="description" content="Scan Flock Safety audit logs for immigration enforcement, protest surveillance, profiling and searches with no real reason. Runs in your browser; your files are never uploaded.">
+<link rel="preload" href="fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="https://fineprint.report">FinePrint</a>
+  <nav class="scroll" aria-label="Sections">
+    <a href="#flags">What it flags</a>
+    <a href="#records">Get the records</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#limits">Limits</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero band" id="scan">
+  <div class="intro">
+    <h1>Flock audit log scanner</h1>
+    <p class="lede">Add the Flock audit exports your police department released. The scanner reads every search and flags the ones worth a second look: immigration enforcement, protest surveillance, ethnic profiling, searches logged as "because" or "LOL", and more.</p>
+    <p class="private"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg>Runs on your computer. Your files are never uploaded.</p>
+  </div>
+
+  <div id="intake" class="panel">
+    <div id="drop" class="drop" tabindex="0" role="group" aria-labelledby="drop-title">
+      <svg class="drop-art" viewBox="0 0 120 84" aria-hidden="true"><rect x="22" y="6" width="62" height="74" rx="6"/><rect x="36" y="2" width="62" height="74" rx="6"/><path d="M48 22h38M48 32h38M48 42h26M48 52h32M48 62h20"/></svg>
+      <p class="drop-title" id="drop-title">Drop files, folders or zips here</p>
+      <p class="drop-sub">CSV and Excel exports, or zips of them. Any number, any size.</p>
+      <div class="buttons">
+        <label class="btn primary" for="pick-files">Choose files</label>
+        <input type="file" id="pick-files" multiple accept=".csv,.xlsx,.xlsm,.zip,.gz,.xls">
+        <label class="btn" for="pick-folder">Choose a folder</label>
+        <input type="file" id="pick-folder" webkitdirectory multiple>
+      </div>
+      <button type="button" class="link" id="sample">No files yet? Try a sample export</button>
+    </div>
+    <div id="queue" hidden>
+      <div class="row-between">
+        <h2 id="queue-title">Files</h2>
+        <button type="button" class="link" id="clear">Remove all</button>
+      </div>
+      <ul id="queue-list" class="files"></ul>
+      <p id="queue-note" class="note"></p>
+      <button type="button" id="start" class="btn primary big">Scan</button>
+    </div>
+  </div>
+
+  <div id="live" class="panel live" hidden aria-live="off">
+    <div class="live-top">
+      <div class="keyfig">
+        <span class="label">Flagged so far</span>
+        <span id="live-flagged" class="num">0</span>
+        <span id="live-rate" class="sub">of 0 searches</span>
+      </div>
+      <dl class="figs">
+        <div><dt>Searches read</dt><dd id="live-rows">0</dd></div>
+        <div><dt>Speed</dt><dd id="live-speed">starting</dd></div>
+        <div><dt>Elapsed</dt><dd id="live-elapsed">0 s</dd></div>
+        <div><dt>Time left</dt><dd id="live-eta">estimating</dd></div>
+      </dl>
+    </div>
+    <div class="progress" role="progressbar" aria-label="Scan progress" aria-valuemin="0" aria-valuemax="100" id="live-progress"><div id="live-bar"></div></div>
+    <p id="live-bytes" class="note"></p>
+    <div class="live-grid">
+      <div>
+        <h3>Flags by category</h3>
+        <div id="live-cats" class="bars"></div>
+      </div>
+      <div>
+        <div class="row-between">
+          <h3>Latest flags</h3>
+          <button type="button" class="link" id="feed-toggle" aria-pressed="false">Hide text</button>
+        </div>
+        <ol id="live-feed" class="feed"></ol>
+      </div>
+    </div>
+    <details id="live-files" class="files-live">
+      <summary id="live-files-sum">Files</summary>
+      <div class="scroll"><table class="stack"><thead><tr><th>File</th><th>Status</th><th>Progress</th><th class="n">Searches</th><th class="n">Flagged</th></tr></thead><tbody id="live-files-body"></tbody></table></div>
+    </details>
+    <div class="row-between">
+      <p id="live-status" class="note" aria-live="polite"></p>
+      <button type="button" id="cancel" class="btn">Stop scan</button>
+    </div>
+  </div>
+</section>
+
+<section id="results" class="band results" hidden>
+  <h2 id="finding" class="finding" tabindex="-1"></h2>
+  <p id="finding-sub" class="lede"></p>
+  <div class="tiles" id="tiles"></div>
+  <div class="two">
+    <div>
+      <h3>Flags by category</h3>
+      <p class="note">A search can fall in more than one category. Select a category to see its searches.</p>
+      <div id="cat-bars" class="bars clickable"></div>
+    </div>
+    <div>
+      <h3>Agencies</h3>
+      <p class="note">Agencies that ran flagged searches, most first. Rate is flagged searches as a share of that agency's searches in these files.</p>
+      <div class="scroll"><table id="agency-table" class="agencies"></table></div>
+      <button type="button" class="link" id="agency-more" hidden>Show all agencies</button>
+    </div>
+  </div>
+
+  <h3 id="rows-title">Flagged searches</h3>
+  <div class="filters">
+    <label>Category<select id="f-cat"></select></label>
+    <label>Agency<select id="f-agency"></select></label>
+    <label class="grow">Search text<input id="f-q" type="search" placeholder="Words in the reason, case number, officer"></label>
+  </div>
+  <p id="f-count" class="note"></p>
+  <div class="scroll"><table id="rows" class="rows"></table></div>
+  <div class="pager"><button type="button" class="btn" id="prev">Previous</button><span id="page-info"></span><button type="button" class="btn" id="next">Next</button></div>
+
+  <details class="files-done" id="file-details">
+    <summary id="file-sum">Files, warnings and notes</summary>
+    <div id="messages"></div>
+    <div class="scroll"><table class="stack"><thead><tr><th>File or sheet</th><th class="n">Searches</th><th class="n">Flagged</th><th>Status</th></tr></thead><tbody id="files-body"></tbody></table></div>
+  </details>
+</section>
+
+<section id="get" class="band get" hidden>
+  <div class="two">
+    <form id="download-form" class="card" novalidate>
+      <h2>Download the results</h2>
+      <p>The Excel workbook has the flagged searches in a filterable table, plus Run Summary and Agencies tabs. Every original column is kept as it was.</p>
+      <fieldset>
+        <legend>Rows</legend>
+        <label class="check"><input type="radio" name="dl-rows" id="dl-all" value="all" checked> All flagged searches</label>
+        <label class="check"><input type="radio" name="dl-rows" id="dl-filtered" value="filtered"> Only the searches that match the filters above</label>
+      </fieldset>
+      <fieldset id="dl-redact">
+        <legend>Remove before downloading</legend>
+      </fieldset>
+      <p class="note">Redaction catches plates, numbers and dates. It can't reliably find people's names typed into a reason, so read the file before you share it.</p>
+      <div class="buttons">
+        <button type="button" class="btn primary" id="dl-xlsx">Excel workbook (.xlsx)</button>
+        <button type="button" class="btn" id="dl-csv">CSV</button>
+        <button type="button" class="btn" id="dl-json">Summary only (.json)</button>
+      </div>
+      <p id="dl-status" class="note" aria-live="polite"></p>
+    </form>
+
+    <form id="share-form" class="card" novalidate>
+      <h2>Send the results to FinePrint</h2>
+      <p>FinePrint compiles audit log findings from cities across the country. If you send yours, we can compare them with other departments' and follow up on what stands out.</p>
+      <div id="share-off" class="note" hidden></div>
+      <div id="share-on">
+        <fieldset>
+          <legend>What to send</legend>
+          <label class="choice"><input type="radio" name="share-level" value="summary" checked><span><b>Summary only.</b> Counts by category, agency and file. No search records.</span></label>
+          <label class="choice"><input type="radio" name="share-level" value="redacted"><span><b>Flagged searches, redacted.</b> Plates, dates, ID numbers and text prompts removed.</span></label>
+          <label class="choice"><input type="radio" name="share-level" value="full"><span><b>Flagged searches, complete.</b> The same rows as the download.</span></label>
+        </fieldset>
+        <label>Which agency or city are these records from?<input id="share-source" required autocomplete="off" placeholder="For example, St. Louis Park Police Department"></label>
+        <label>How did you get them? <span class="opt">optional</span><input id="share-how" autocomplete="off" placeholder="Records request number or link, date received"></label>
+        <div class="pair">
+          <label>Your name <span class="opt">optional</span><input id="share-name" autocomplete="name"></label>
+          <label>Email <span class="opt">optional, for follow-up</span><input id="share-email" type="email" autocomplete="email"></label>
+        </div>
+        <label>Anything we should know? <span class="opt">optional</span><textarea id="share-notes" rows="3"></textarea></label>
+        <label class="check"><input type="checkbox" id="share-consent"> I obtained these records lawfully, such as through a public records request, and I am allowed to share them.</label>
+        <div id="turnstile"></div>
+        <button type="submit" class="btn primary" id="share-send">Send to FinePrint</button>
+        <div class="progress small" id="share-progress" hidden><div id="share-bar"></div></div>
+        <p id="share-status" class="note" aria-live="polite"></p>
+      </div>
+    </form>
+  </div>
+  <div class="row-between again">
+    <p class="note">Found something the scanner missed, or flagged by mistake? <a id="miss-link" href="#">Tell us</a>, and the rules get better for everyone.</p>
+    <button type="button" class="btn" id="again">Scan more files</button>
+  </div>
+</section>
+
+<section id="flags" class="band">
+  <h2>What the scanner flags</h2>
+  <p class="lede">Each search's reason is checked against the categories below. The rules are the same ones in the open-source command-line script, and every category exists because it turned up in real audit logs.</p>
+  <div id="cat-docs" class="docs"></div>
+</section>
+
+<section id="records" class="band">
+  <h2>How to get your city's audit logs</h2>
+  <div class="two">
+    <div>
+      <p>Flock keeps an audit log of every search: who ran it, which agency, the reason they typed, and how many camera networks it reached. In most states the logs are public records. Ask your police department or city clerk for two exports:</p>
+      <ul class="plain">
+        <li><b>The audit log.</b> Searches your own department ran.</li>
+        <li><b>The network audit log.</b> Searches other agencies ran through your city's cameras. This is where most immigration and out-of-state searches show up.</li>
+      </ul>
+      <p>Ask for the files as CSV or Excel, the format Flock exports, for as long a period as they keep. A PDF or a printout can't be scanned.</p>
+    </div>
+    <div class="card">
+      <div class="row-between"><h3>Request template</h3><button type="button" class="btn small" id="copy-template">Copy</button></div>
+      <p id="template" class="template">Under [your state's public records law], I request the Flock Safety audit logs for all license plate reader searches conducted by [agency], and the network audit logs showing searches other agencies ran using [agency]'s cameras, from [start date] to the present. Please provide the records in their native electronic format (CSV or Excel), including for each search the user and agency, the search reason, case number, search time, and number of networks searched.</p>
+    </div>
+  </div>
+</section>
+
+<section id="privacy" class="band">
+  <h2>Your files stay on your computer</h2>
+  <div class="two">
+    <p>The scanner is a web page that does all of its work inside your browser. When you add files, your browser reads them from your own disk, a piece at a time, so even very large exports work. Nothing is sent anywhere while you scan. The page's security policy only lets it contact this website, and it only does that if you press <b>Send to FinePrint</b>.</p>
+    <p>If you choose to send results, you pick what goes: a summary with no search records, a redacted file, or the full file. Sent files go to private storage that only FinePrint staff can open. Downloads are made on your computer and saved straight to it.</p>
+  </div>
+</section>
+
+<section id="limits" class="band">
+  <h2>What a keyword scan can and can't tell you</h2>
+  <ul class="plain two-col">
+    <li><b>It matches words, not intent.</b> The same input always gives the same result, and anyone can read the rules. It can't know what an officer meant.</li>
+    <li><b>Expect some false matches.</b> "Ice" can mean methamphetamine; "custody" can be criminal custody. Read every flagged row before you cite it.</li>
+    <li><b>It will miss things.</b> Misspellings, new phrasing and kinds of misuse nobody has seen yet slip through. If you find one, tell us.</li>
+    <li><b>Flock's 2026 dropdown hides detail.</b> Many newer searches pick a category from a menu instead of typing a reason, which says less about why the search was run.</li>
+    <li><b>The results hold the most sensitive rows.</b> Names, dates of birth and case details end up in the flagged file. Handle it with care and redact before publishing.</li>
+    <li><b>Counts overlap.</b> One search can be in several categories, so category counts add up to more than the number of flagged searches.</li>
+  </ul>
+</section>
+</main>
+
+<footer class="band foot">
+  <p><a href="https://fineprint.report">FinePrint</a> reads the fine print so you don't have to.</p>
+  <p class="note">The same rules run in the <a id="source-link" href="https://github.com/segalreport/scripts">open-source command-line script</a>. Rules version <span id="rules-version"></span>.</p>
+</footer>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+<script type="module" src="app/hot.js"></script>
+</body>
+</html>

@@ -532,8 +532,11 @@ IFFY_CATEGORIES = [
         re.compile(
             r"\bl(o+l)+z?\b|\blmf?ao+\b|\brofl\b|\bha(ha)+h?\b|\bhe(he)+\b|"
             r"\blulz\b|for\s*the\s*lols?\b|"
-            "[\U0001F602\U0001F923\U0001F606\U0001F605\U0001F61C\U0001F92A"
-            "\U0001F643\U0001F937]",
+            # Laughing / shrugging emoji. Written as an alternation rather
+            # than a [...] class so the web version (tools/export_rules.py ->
+            # JavaScript) matches them the same way.
+            "\U0001F602|\U0001F923|\U0001F606|\U0001F605|\U0001F61C|"
+            "\U0001F92A|\U0001F643|\U0001F937",
             re.IGNORECASE,
         ),
     ),

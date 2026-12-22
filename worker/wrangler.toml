@@ -1,0 +1,36 @@
+# Cloudflare Worker for the Flock audit log scanner: serves ../web and the
+# /api/share endpoints. Setup steps: docs/WEB_SETUP.md
+name = "flock-scanner"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# The static site. Requests that match a file are served straight from
+# Cloudflare's edge; everything under /api/ reaches the Worker.
+[assets]
+directory = "../web"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# Private bucket for files people choose to send. Create it first:
+#   npx wrangler r2 bucket create flock-scanner-submissions
+[[r2_buckets]]
+binding = "SUBMISSIONS"
+bucket_name = "flock-scanner-submissions"
+
+[vars]
+# Turn sharing on only after the secrets below are set.
+SHARE_ENABLED = "false"
+# Public Turnstile site key (the secret key is a secret, below).
+TURNSTILE_SITE_KEY = ""
+# Largest single file the share form accepts (bytes). Default 2 GB.
+MAX_FILE_BYTES = "2147483648"
+# Optional: where new-submission records go in Airtable.
+AIRTABLE_BASE = ""
+AIRTABLE_TABLE = ""
+
+# Secrets, set with `npx wrangler secret put NAME` (never in this file):
+#   TICKET_SECRET     required: long random string, signs upload tickets and file links
+#   TURNSTILE_SECRET  recommended: Turnstile secret key
+#   ADMIN_TOKEN       optional: lets you list submissions at /api/admin/list
+#   AIRTABLE_TOKEN    optional: personal access token with data.records:write on the base
+#   WEBHOOK_URL       optional: Slack or Discord incoming-webhook URL
