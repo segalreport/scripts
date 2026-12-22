@@ -10,11 +10,11 @@ It was built to analyze audit logs obtained through a public records request to 
 
 ## Web version
 
-`web/` is the same scanner as a web page, for people who don't run Python. They drop in CSV, Excel or zip exports of any size (multi-gigabyte files and zips of zips work), watch the scan live, filter the flagged searches by category and agency, and download the same Excel workbook. Everything runs in their browser; files are never uploaded. An optional form lets them send results to FinePrint.
+`web/` is the same scanner as a web page, live at [fineprint.report/flockscan](https://fineprint.report/flockscan), for people who don't run Python. They drop in CSV, Excel or zip exports of any size (multi-gigabyte files and zips of zips work), watch the scan live, filter the flagged searches by category and agency, and download the same Excel workbook. Everything runs in their browser; files are never uploaded. People who want FinePrint to see their results email the CSV.
 
 The page uses the exact rules in `flock_flag.py`: `tools/export_rules.py` copies them into `web/engine/rules.js`, and the tests fail if the website and this script disagree on any of about 3,500 test strings or on the flagged rows of the test exports. It also reads every worksheet of a workbook (this script reads the first) and scans gzipped CSVs.
 
-To run it, publish it, or connect the share form, see [docs/WEB_SETUP.md](docs/WEB_SETUP.md).
+To run it locally or publish a change, see [docs/WEB_SETUP.md](docs/WEB_SETUP.md).
 
 Tests:
 

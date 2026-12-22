@@ -213,14 +213,11 @@ select:focus, input:focus, textarea:focus { border-color: var(--ink); }
 fieldset { border: 0; padding: 0; margin: 0 0 16px; display: grid; gap: 6px; }
 legend { font-weight: 750; margin-bottom: 6px; }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; padding: 4px 0; cursor: pointer; }
-.check input, .choice input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: var(--ink); }
-.choice { display: flex; gap: 12px; align-items: flex-start; border: 1.5px solid var(--line); border-radius: 10px; padding: 12px 14px; cursor: pointer; font-size: 15px; }
-.choice:has(input:checked) { border-color: var(--ink); }
-#share-form > div > label:not(.check):not(.choice), .pair label { display: grid; gap: 4px; font-weight: 650; font-size: 15px; margin-bottom: 14px; }
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 14px; }
-.opt { color: var(--slate); font-weight: 500; font-size: 13px; }
-#turnstile { margin: 12px 0; }
+.check input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: var(--ink); }
 .again { margin-top: 28px; }
+.steps { padding-left: 22px; margin: 0 0 18px; }
+.steps li { margin-bottom: 10px; padding-left: 4px; }
+.send-addr { font-weight: 700; overflow-wrap: anywhere; }
 .status-ok { color: var(--good); font-weight: 700; }
 .status-bad { color: var(--bad); font-weight: 700; }
 
@@ -245,7 +242,6 @@ legend { font-weight: 750; margin-bottom: 6px; }
 }
 @media (max-width: 600px) {
   .top nav { gap: 14px; margin-left: 0; width: 100%; }
-  .pair { grid-template-columns: minmax(0, 1fr); }
   table { font-size: 13px; }
   .stack thead { display: none; }
   .stack tr { display: grid; padding-block: 10px; border-bottom: 1px solid var(--line); }

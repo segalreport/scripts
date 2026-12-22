@@ -1,7 +1,7 @@
 // The page: adding files, the live scan dashboard, results, downloads and
 // sharing. All scanning happens in web/engine (shared with the tests) and
-// runs in Web Workers; nothing here sends data anywhere except the explicit
-// "Send to FinePrint" form in app/share.js.
+// runs in Web Workers; nothing here sends data anywhere. People who want
+// FinePrint to see their results email the CSV themselves.
 
 import { Coordinator } from "./engine/coordinator.js";
 import { formatFromName } from "./engine/jobs.js";
@@ -12,7 +12,6 @@ import { createRunner } from "./app/pool.js";
 import { groupCounts, esc, categoryDocsHtml } from "./app/categories.js";
 import { makeSample } from "./app/sample.js";
 import { saveBlob } from "./app/save.js";
-import { initShare } from "./app/share.js";
 import { CONFIG } from "./config.js";
 
 {
@@ -31,7 +30,6 @@ import { CONFIG } from "./config.js";
     agencies: [],
     meta: null,
     feedHidden: false,
-    shareReady: false,
   };
 
   // ------------------------------------------------------------ static bits
@@ -43,7 +41,7 @@ import { CONFIG } from "./config.js";
     "What it should be flagged as, or why the flag is wrong:\n\n\n" +
     "Type of agency that ran the search:\n\n\n" +
     `Rules version: ${RULES_VERSION}`;
-  $("miss-link").href = `${CONFIG.issuesUrl}?title=${encodeURIComponent("Scanner missed or mis-flagged a search")}&body=${encodeURIComponent(missBody)}`;
+  $("miss-link").href = `mailto:${CONFIG.contactEmail}?subject=${encodeURIComponent("Flock scanner: a search it missed or mis-flagged")}&body=${encodeURIComponent(missBody)}`;
   $("dl-redact").insertAdjacentHTML(
     "beforeend",
     Object.entries(REDACTION_OPTIONS)
@@ -411,10 +409,7 @@ import { CONFIG } from "./config.js";
     fillFilters();
     applyFilters();
     renderFiles();
-    if (!state.shareReady) {
-      state.shareReady = true;
-      initShare({ prepareFiles, summaryFacts }).catch(() => {});
-    }
+    renderSend();
     window.scrollTo({ top: 0 });
     $("finding").focus({ preventScroll: true });
   }
@@ -629,31 +624,27 @@ import { CONFIG } from "./config.js";
   $("dl-csv").addEventListener("click", () => download("csv"));
   $("dl-json").addEventListener("click", () => download("json"));
 
-  // ------------------------------------------------------------ sharing
-  async function prepareFiles(level) {
-    const summary = { ...summaryJson(state.results, state.meta), sharedLevel: level };
-    const files = [{ name: "summary.json", blob: new Blob([JSON.stringify(summary, null, 2)], { type: "application/json" }) }];
-    if (level === "redacted" || level === "full") {
-      const rows =
-        level === "redacted"
-          ? state.rows.map(makeRedactor(state.results.headers, { plates: true, numbers: true, prompts: true, officers: false }))
-          : state.rows;
-      files.push({ name: level === "redacted" ? "flagged-redacted.csv" : "flagged.csv", blob: buildCsv(state.results.headers, rows) });
-    }
-    return files;
-  }
-
-  function summaryFacts() {
+  // ------------------------------------------------------------ sending
+  // No upload: people email the CSV themselves. The button opens their mail
+  // app with the scan's totals filled in.
+  function renderSend() {
     const r = state.results;
-    return {
-      rowsReviewed: r.stats.rowsReviewed,
-      flaggedRows: r.stats.flaggedRows,
-      files: r.stats.filesOk,
-      agencies: state.agencies.length,
-      searchesDated: r.timeRange ? r.timeRange.map((t) => new Date(t).toISOString().slice(0, 10)) : null,
-      topCategories: Object.entries(r.categoryCounts).sort((a, b) => b[1] - a[1]).slice(0, 5),
-      rulesVersion: RULES_VERSION,
-    };
+    const st = r.stats;
+    const top = Object.entries(r.categoryCounts).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const dated = r.timeRange ? ` The searches are dated ${monthYear(r.timeRange[0])} to ${monthYear(r.timeRange[1])}.` : "";
+    const body =
+      "Agency or city these records are from:\n\n" +
+      "How I got them (records request number, link or date):\n\n\n" +
+      `Scan totals: ${fmt(st.flaggedRows)} of ${fmt(st.rowsReviewed)} searches flagged.${dated}\n` +
+      (top.length ? `Top categories: ${top.map(([c, n]) => `${c} (${fmt(n)})`).join("; ")}.\n` : "") +
+      `Scanned with the FinePrint Flock audit log scanner, rules version ${RULES_VERSION}.\n\n` +
+      "(Attach the CSV before you send.)";
+    const href = `mailto:${CONFIG.contactEmail}?subject=${encodeURIComponent("Flock audit log scan results")}&body=${encodeURIComponent(body)}`;
+    $("send-mail").href = href;
+    for (const a of document.querySelectorAll(".send-addr")) {
+      a.href = `mailto:${CONFIG.contactEmail}`;
+      a.textContent = CONFIG.contactEmail;
+    }
   }
 
   // Markdown export of the visible table (claude.ai previews).

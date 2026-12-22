@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flock audit log scanner</title>
-<meta name="claude:search" content="A FinePrint tool that scans Flock Safety license plate reader audit logs in the browser. People drop in CSV, Excel or zip exports from a public records request, watch the scan run live, and get the flagged searches by category and agency, with Excel and CSV downloads and an option to send results to FinePrint. Plain white page with a yellow key-figure panel and bar charts.">
+<meta name="claude:search" content="A FinePrint tool that scans Flock Safety license plate reader audit logs in the browser. People drop in CSV, Excel or zip exports from a public records request, watch the scan run live, and get the flagged searches by category and agency, with Excel and CSV downloads. Plain white page with a yellow key-figure panel and bar charts.">
 <meta name="description" content="Scan Flock Safety audit logs for immigration enforcement, protest surveillance, profiling and searches with no real reason. Runs in your browser; your files are never uploaded.">
 <link rel="preload" href="fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -150,31 +150,17 @@
       <p id="dl-status" class="note" aria-live="polite"></p>
     </form>
 
-    <form id="share-form" class="card" novalidate>
+    <div id="send" class="card">
       <h2>Send the results to FinePrint</h2>
       <p>FinePrint compiles audit log findings from cities across the country. If you send yours, we can compare them with other departments' and follow up on what stands out.</p>
-      <div id="share-off" class="note" hidden></div>
-      <div id="share-on">
-        <fieldset>
-          <legend>What to send</legend>
-          <label class="choice"><input type="radio" name="share-level" value="summary" checked><span><b>Summary only.</b> Counts by category, agency and file. No search records.</span></label>
-          <label class="choice"><input type="radio" name="share-level" value="redacted"><span><b>Flagged searches, redacted.</b> Plates, dates, ID numbers and text prompts removed.</span></label>
-          <label class="choice"><input type="radio" name="share-level" value="full"><span><b>Flagged searches, complete.</b> The same rows as the download.</span></label>
-        </fieldset>
-        <label>Which agency or city are these records from?<input id="share-source" required autocomplete="off" placeholder="For example, St. Louis Park Police Department"></label>
-        <label>How did you get them? <span class="opt">optional</span><input id="share-how" autocomplete="off" placeholder="Records request number or link, date received"></label>
-        <div class="pair">
-          <label>Your name <span class="opt">optional</span><input id="share-name" autocomplete="name"></label>
-          <label>Email <span class="opt">optional, for follow-up</span><input id="share-email" type="email" autocomplete="email"></label>
-        </div>
-        <label>Anything we should know? <span class="opt">optional</span><textarea id="share-notes" rows="3"></textarea></label>
-        <label class="check"><input type="checkbox" id="share-consent"> I obtained these records lawfully, such as through a public records request, and I am allowed to share them.</label>
-        <div id="turnstile"></div>
-        <button type="submit" class="btn primary" id="share-send">Send to FinePrint</button>
-        <div class="progress small" id="share-progress" hidden><div id="share-bar"></div></div>
-        <p id="share-status" class="note" aria-live="polite"></p>
-      </div>
-    </form>
+      <ol class="steps">
+        <li>Download the <b>CSV</b>. If you'd rather not send plates, dates or officer names, tick those boxes under <b>Remove before downloading</b> first.</li>
+        <li>Email it to <a class="send-addr" href="mailto:tips@fineprint.report">tips@fineprint.report</a>. Say which agency or city the records came from and how you got them, such as a records request number or link.</li>
+        <li>If the file is too big to attach, zip it first, or send a download link from Google Drive or Dropbox.</li>
+      </ol>
+      <a class="btn primary" id="send-mail" href="mailto:tips@fineprint.report">Start the email</a>
+      <p class="note">The button opens your email app with the scan's totals filled in. Attach the CSV yourself; nothing is sent until you press send.</p>
+    </div>
   </div>
   <div class="row-between again">
     <p class="note">Found something the scanner missed, or flagged by mistake? <a id="miss-link" href="#">Tell us</a>, and the rules get better for everyone.</p>
@@ -209,8 +195,8 @@
 <section id="privacy" class="band">
   <h2>Your files stay on your computer</h2>
   <div class="two">
-    <p>The scanner is a web page that does all of its work inside your browser. When you add files, your browser reads them from your own disk, a piece at a time, so even very large exports work. Nothing is sent anywhere while you scan. The page's security policy only lets it contact this website, and it only does that if you press <b>Send to FinePrint</b>.</p>
-    <p>If you choose to send results, you pick what goes: a summary with no search records, a redacted file, or the full file. Sent files go to private storage that only FinePrint staff can open. Downloads are made on your computer and saved straight to it.</p>
+    <p>The scanner is a web page that does all of its work inside your browser. When you add files, your browser reads them from your own disk, a piece at a time, so even very large exports work. Nothing is uploaded. The page's security policy blocks it from sending data to any server, including FinePrint's.</p>
+    <p>Downloads are made on your computer and saved straight to it. If you want FinePrint to see your results, you email them yourself, and you decide what goes in the file.</p>
   </div>
 </section>
 
