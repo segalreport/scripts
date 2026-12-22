@@ -1,0 +1,25 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Category intent tests (Python)
+        run: python -m unittest discover -s tests -v
+      - name: Website rules match flock_flag.py
+        run: python tools/export_rules.py --check
+      - name: Test vectors are current
+        run: python tools/make_vectors.py --check
+      - name: Website engine matches the Python script (Node)
+        run: node --test tests/*.mjs
