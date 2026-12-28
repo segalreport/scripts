@@ -33,3 +33,21 @@ test("the memoizing categorizer gives the same answers, cold and warm", async ()
     assert.deepEqual(diffs.slice(0, 10), [], `${pass}: ${diffs.length} mismatches`);
   }
 });
+
+test("turning categories off: only enabled labels, immigration falls through", async () => {
+  const { createCategorizer, ALL_LABELS } = await import("../web/engine/classify.js");
+  const all = createCategorizer({ enabled: new Set(ALL_LABELS) });
+  for (const v of vectors) {
+    assert.deepEqual(all(v.reason, v.moderation || null, v.case || null), v.expect, `all-on differs for ${v.reason}`);
+  }
+  const off = new Set(["Immigration - ICE Hold / Detainer", "Unprofessional - Joke / Mocking (LOL, LMAO, Haha)", "Vendor Moderation Note"]);
+  const some = createCategorizer({ enabled: new Set(ALL_LABELS.filter((l) => !off.has(l))) });
+  for (const v of vectors) {
+    for (const c of some(v.reason, v.moderation || null, v.case || null)) assert.ok(!off.has(c), `${c} reported while off`);
+  }
+  assert.deepEqual(some("ice detainer", null, null), ["Immigration - ICE"]);
+  assert.deepEqual(some("idk lol", null, null), ["No-Purpose - Placeholder / Don't Know (TBD, idk, blah)"]);
+  assert.deepEqual(some("stolen vehicle", "note", null), []);
+  const none = createCategorizer({ enabled: new Set() });
+  assert.deepEqual(none("ICE", "note", "LOL"), []);
+});

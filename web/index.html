@@ -27,13 +27,14 @@
     <h1>Flock audit log scanner</h1>
     <p class="lede">Add the Flock audit exports your police department released. The scanner reads every search and flags the ones worth a second look: immigration enforcement, protest surveillance, ethnic profiling, searches logged as "because" or "LOL", and more.</p>
     <p class="private"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg>Runs on your computer. Your files are never uploaded.</p>
+    <p id="compat" class="compat" role="alert" hidden></p>
   </div>
 
   <div id="intake" class="panel">
     <div id="drop" class="drop" tabindex="0" role="group" aria-labelledby="drop-title">
       <svg class="drop-art" viewBox="0 0 120 84" aria-hidden="true"><rect x="22" y="6" width="62" height="74" rx="6"/><rect x="36" y="2" width="62" height="74" rx="6"/><path d="M48 22h38M48 32h38M48 42h26M48 52h32M48 62h20"/></svg>
       <p class="drop-title" id="drop-title">Drop files, folders or zips here</p>
-      <p class="drop-sub">CSV and Excel exports, or zips of them. Any number, any size.</p>
+      <p class="drop-sub">CSV and Excel exports, or zips of them. Any number, any size. Nothing to install.</p>
       <div class="buttons">
         <label class="btn primary" for="pick-files">Choose files</label>
         <input type="file" id="pick-files" multiple accept=".csv,.xlsx,.xlsm,.zip,.gz,.xls">
@@ -49,6 +50,15 @@
       </div>
       <ul id="queue-list" class="files"></ul>
       <p id="queue-note" class="note"></p>
+      <details id="pick" class="pick">
+        <summary>Categories to flag <span id="pick-count" class="note">(all on)</span></summary>
+        <p class="note">Every category is on. Turn off any that are noisy for your files and the scan skips them. Categories tagged <span class="tag">loose match</span> are the ones most likely to need checking by hand.</p>
+        <div class="buttons">
+          <button type="button" class="btn small" id="pick-all">Turn all on</button>
+          <button type="button" class="btn small" id="pick-loose">Turn off loose matches</button>
+        </div>
+        <div id="pick-list" class="pick-list"></div>
+      </details>
       <button type="button" id="start" class="btn primary big">Scan</button>
     </div>
   </div>
@@ -113,10 +123,37 @@
 
   <h3 id="rows-title">Flagged searches</h3>
   <div class="filters">
-    <label>Category<select id="f-cat"></select></label>
+    <div class="fcats-wrap">
+      <span class="flabel">Categories</span>
+      <details id="f-cats" class="fcats">
+        <summary id="f-cats-sum">All categories</summary>
+        <div class="fcats-panel">
+          <div class="buttons">
+            <button type="button" class="btn small" id="f-cats-all">All</button>
+            <button type="button" class="btn small" id="f-cats-none">None</button>
+            <button type="button" class="btn small" id="f-cats-loose">Hide loose matches</button>
+          </div>
+          <div id="f-cats-list"></div>
+        </div>
+      </details>
+    </div>
     <label>Agency<select id="f-agency"></select></label>
+    <label id="f-file-wrap">File<select id="f-file"></select></label>
+    <div id="f-dates" class="daterange">
+      <label>From<input type="date" id="f-from"></label>
+      <label>To<input type="date" id="f-to"></label>
+    </div>
     <label class="grow">Search text<input id="f-q" type="search" placeholder="Words in the reason, case number, officer"></label>
+    <label>Sort<select id="f-sort">
+      <option value="file">File order</option>
+      <option value="new">Newest first</option>
+      <option value="old">Oldest first</option>
+      <option value="agency">Agency, A to Z</option>
+      <option value="networks">Most networks searched</option>
+    </select></label>
+    <button type="button" class="link" id="f-reset">Reset filters</button>
   </div>
+  <div id="f-about" class="about" hidden></div>
   <p id="f-count" class="note"></p>
   <div class="scroll"><table id="rows" class="rows"></table></div>
   <div class="pager"><button type="button" class="btn" id="prev">Previous</button><span id="page-info"></span><button type="button" class="btn" id="next">Next</button></div>

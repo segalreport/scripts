@@ -5,11 +5,12 @@
 
 import { Coordinator } from "./engine/coordinator.js";
 import { formatFromName } from "./engine/jobs.js";
-import { RULES_VERSION } from "./engine/classify.js";
+import { RULES_VERSION, ALL_LABELS, CATEGORY_DOCS } from "./engine/classify.js";
 import { buildWorkbook, buildCsv, makeRedactor, REDACTION_OPTIONS } from "./engine/export.js";
 import { summaryTabs, summaryJson, agencyTable, fmt, humanBytes, humanSecs } from "./engine/report.js";
+import { parseWhen } from "./engine/scanner.js";
 import { createRunner } from "./app/pool.js";
-import { groupCounts, esc, categoryDocsHtml } from "./app/categories.js";
+import { groupCounts, esc, md, categoryDocsHtml, LOOSE, looseTag } from "./app/categories.js";
 import { makeSample } from "./app/sample.js";
 import { saveBlob } from "./app/save.js";
 import { CONFIG } from "./config.js";
@@ -31,6 +32,23 @@ import { CONFIG } from "./config.js";
     meta: null,
     feedHidden: false,
   };
+
+  // ------------------------------------------------------------ browser check
+  // Nothing is installed: the scanner uses only what current browsers have
+  // built in. Browsers from before mid-2023 lack a few of those pieces, so
+  // say so up front instead of failing halfway through a scan.
+  const can = (fn) => { try { fn(); return true; } catch { return false; } };
+  const HAS_TEXT = typeof TextDecoderStream !== "undefined" && typeof ReadableStream !== "undefined" && typeof Blob.prototype.stream === "function";
+  const HAS_ZIP =
+    typeof DecompressionStream !== "undefined" && typeof CompressionStream !== "undefined" &&
+    can(() => new DecompressionStream("deflate-raw")) && can(() => new CompressionStream("deflate-raw"));
+  const BLOCKED = !HAS_TEXT;
+  if (!HAS_TEXT || !HAS_ZIP) {
+    $("compat").textContent = !HAS_TEXT
+      ? "This browser is too old to run the scanner. Open this page in a current version of Chrome, Edge, Firefox or Safari."
+      : "This browser can scan CSV files, but it can't open zip or Excel files or build the Excel download. Updating Chrome, Edge, Firefox or Safari fixes that.";
+    $("compat").hidden = false;
+  }
 
   // ------------------------------------------------------------ static bits
   $("cat-docs").innerHTML = categoryDocsHtml();
@@ -117,7 +135,7 @@ import { CONFIG } from "./config.js";
     if (usable.some((f) => f.path.toLowerCase().endsWith(".zip"))) notes.push("Zips are opened in place; every CSV and Excel file inside is scanned, including zips inside zips.");
     $("queue-note").textContent = notes.join(" ");
     $("start").textContent = `Scan ${usable.length} ${usable.length === 1 ? "file" : "files"}`;
-    $("start").disabled = usable.length === 0;
+    $("start").disabled = usable.length === 0 || BLOCKED;
   }
 
   $("queue-list").addEventListener("click", (e) => {
@@ -199,6 +217,46 @@ import { CONFIG } from "./config.js";
   drop.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("pick-files").click(); }
   });
+
+  // ------------------------------------------------------------ category picker
+  // Every category starts on. Anything turned off here is skipped by the
+  // scan itself, so it never shows up in the counts, the table or the files.
+  const disabled = new Set();
+  const ALL_GROUPS = groupCounts({}, { includeZero: true });
+
+  function renderPicker() {
+    $("pick-list").innerHTML = ALL_GROUPS.map(
+      ([fam, items]) =>
+        `<fieldset><legend>${esc(fam)} <button type="button" class="link small" data-fam-on="${esc(fam)}">All</button> <button type="button" class="link small" data-fam-off="${esc(fam)}">None</button></legend>` +
+        items
+          .map(([label]) => `<label class="check"><input type="checkbox" data-label="${esc(label)}"${disabled.has(label) ? "" : " checked"}> <span>${esc(label)}${looseTag(label)}</span></label>`)
+          .join("") +
+        "</fieldset>"
+    ).join("");
+    updatePickCount();
+  }
+  function updatePickCount() {
+    const n = ALL_LABELS.length;
+    $("pick-count").textContent = disabled.size ? `(${n - disabled.size} of ${n} on)` : `(all ${n} on)`;
+  }
+  $("pick-list").addEventListener("change", (e) => {
+    const box = e.target.closest("input[data-label]");
+    if (!box) return;
+    if (box.checked) disabled.delete(box.dataset.label);
+    else disabled.add(box.dataset.label);
+    updatePickCount();
+  });
+  $("pick-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-fam-on],[data-fam-off]");
+    if (!b) return;
+    const turnOn = "famOn" in b.dataset;
+    const group = ALL_GROUPS.find(([f]) => f === (b.dataset.famOn ?? b.dataset.famOff));
+    for (const [label] of group ? group[1] : []) turnOn ? disabled.delete(label) : disabled.add(label);
+    renderPicker();
+  });
+  $("pick-all").addEventListener("click", () => { disabled.clear(); renderPicker(); });
+  $("pick-loose").addEventListener("click", () => { for (const l of Object.keys(LOOSE)) disabled.add(l); renderPicker(); });
+  renderPicker();
 
   // ------------------------------------------------------------ live scan
   let renderPending = false;
@@ -304,7 +362,9 @@ import { CONFIG } from "./config.js";
     $("cancel").disabled = false;
     samples = [];
     state.started = new Date();
-    const coord = new Coordinator({ runner: createRunner(), onUpdate: scheduleRender });
+    state.scanDisabled = ALL_LABELS.filter((l) => disabled.has(l));
+    const enabled = state.scanDisabled.length ? ALL_LABELS.filter((l) => !disabled.has(l)) : null;
+    const coord = new Coordinator({ runner: createRunner(), onUpdate: scheduleRender, enabled });
     state.coord = coord;
     $("live-status").textContent = "Opening files";
     await coord.addInputs(inputs);
@@ -371,6 +431,7 @@ import { CONFIG } from "./config.js";
       rulesVersion: RULES_VERSION,
       appName: CONFIG.appName,
       agencies: state.agencies,
+      disabled: state.scanDisabled || [],
     };
     $("scan").hidden = true;
     $("results").hidden = false;
@@ -394,19 +455,24 @@ import { CONFIG } from "./config.js";
       $("finding-sub").textContent = "None of the files had a Reason column the scanner could read. Open \"Files, warnings and notes\" below to see why each one was skipped.";
     }
 
+    const off = state.scanDisabled || [];
+    if (off.length) {
+      $("finding-sub").textContent += ` ${fmt(off.length)} ${off.length === 1 ? "category was" : "categories were"} turned off for this scan: ${off.join("; ")}.`;
+    }
+
     const dated = res.timeRange ? `${monthYear(res.timeRange[0])} to ${monthYear(res.timeRange[1])}` : "Not in the files";
     const tiles = [
       ["key", fmt(st.flaggedRows), `flagged searches (${rate.toFixed(2)}%)`],
       ["", fmt(st.rowsReviewed), "searches reviewed"],
       ["", `${fmt(flaggedAgencies.length)} of ${fmt(state.agencies.length)}`, "agencies with flagged searches"],
       ["", dated, "searches dated"],
-      ["", fmt(st.filesOk), `files and sheets read in ${humanSecs(res.runtimeMs / 1000)}${st.filesSkipped ? `, ${fmt(st.filesSkipped)} skipped` : ""}`],
+      ["", fmt(st.filesOk), `files and sheets read in ${humanSecs(res.runtimeMs / 1000).replace(" ", "\u00a0")}${st.filesSkipped ? `, ${fmt(st.filesSkipped)} skipped` : ""}`],
     ];
     $("tiles").innerHTML = tiles.map(([cls, v, k]) => `<div class="tile ${cls}"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join("");
 
     renderCatBars();
     renderAgencies(false);
-    fillFilters();
+    buildFilters();
     applyFilters();
     renderFiles();
     renderSend();
@@ -416,16 +482,19 @@ import { CONFIG } from "./config.js";
 
   function renderCatBars() {
     const counts = state.results.categoryCounts;
+    const focused = state.catOn && state.catOn.size === 1 ? [...state.catOn][0] : "";
     $("cat-bars").innerHTML = Object.keys(counts).length
-      ? barsHtml(counts, { grouped: true, clickable: true, selected: $("f-cat").value, total: state.results.stats.flaggedRows })
+      ? barsHtml(counts, { grouped: true, clickable: true, selected: focused, total: state.results.stats.flaggedRows })
       : '<p class="note">No categories matched.</p>';
   }
+  // A bar focuses the table on that one category; selecting it again shows all.
   $("cat-bars").addEventListener("click", (e) => {
     const b = e.target.closest("[data-cat]");
     if (!b) return;
-    $("f-cat").value = $("f-cat").value === b.dataset.cat ? "" : b.dataset.cat;
+    const l = b.dataset.cat;
+    state.catOn = state.catOn.size === 1 && state.catOn.has(l) ? new Set(Object.keys(state.results.categoryCounts)) : new Set([l]);
+    syncCatChecks();
     applyFilters();
-    renderCatBars();
     $("rows-title").scrollIntoView({ behavior: "smooth" });
   });
 
@@ -450,57 +519,175 @@ import { CONFIG } from "./config.js";
   $("agency-table").addEventListener("click", (e) => {
     const b = e.target.closest("[data-agency]");
     if (!b) return;
-    const name = b.dataset.agency === "(no agency listed)" ? NO_AGENCY : b.dataset.agency;
-    $("f-agency").value = name;
+    $("f-agency").value = b.dataset.agency === "(no agency listed)" ? NO_AGENCY : b.dataset.agency;
     applyFilters();
     $("rows-title").scrollIntoView({ behavior: "smooth" });
   });
 
-  function fillFilters() {
-    const counts = state.results.categoryCounts;
-    $("f-cat").innerHTML =
-      `<option value="">All categories</option>` +
-      groupCounts(counts)
-        .map(([fam, items]) => `<optgroup label="${esc(fam)}">${items.map(([l, n]) => `<option value="${esc(l)}">${esc(l)} (${fmt(n)})</option>`).join("")}</optgroup>`)
-        .join("");
+  // Search Time -> the wall-clock time written in the file, as UTC ms, so a
+  // date filter means the same day for every viewer whatever their time zone.
+  function rowTime(v) {
+    v = (v || "").trim();
+    if (!v) return NaN;
+    let m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(v);
+    if (m) return Date.UTC(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)?)?/i.exec(v);
+    if (m) {
+      let y = +m[3];
+      if (y < 100) y += 2000;
+      let h = +(m[4] || 0);
+      if (m[7]) h = (h % 12) + (/p/i.test(m[7]) ? 12 : 0);
+      return Date.UTC(y, m[1] - 1, +m[2], h, +(m[5] || 0), +(m[6] || 0));
+    }
+    return parseWhen(v);
+  }
+  const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const dayStart = (d) => { const [y, mo, da] = d.split("-").map(Number); return Date.UTC(y, mo - 1, da); };
+
+  function allCats() {
+    return Object.keys(state.results.categoryCounts);
+  }
+
+  function buildFilters() {
+    const res = state.results;
+    state.catOn = new Set(allCats());
+    $("f-cats-list").innerHTML = groupCounts(res.categoryCounts)
+      .map(
+        ([fam, items]) =>
+          `<div class="fam">${esc(fam)}</div>` +
+          items
+            .map(
+              ([l, n]) =>
+                `<div class="fc-row"><label class="check"><input type="checkbox" data-fc="${esc(l)}" checked> <span>${esc(l)}${looseTag(l)}</span></label>` +
+                `<span class="n">${fmt(n)}</span><button type="button" class="link small" data-only="${esc(l)}">Only</button></div>`
+            )
+            .join("")
+      )
+      .join("");
+    $("f-cats-loose").hidden = !allCats().some((l) => LOOSE[l]);
+
     $("f-agency").innerHTML =
       `<option value="">All agencies</option>` +
       state.agencies
         .filter((a) => a.flagged > 0)
         .map((a) => `<option value="${esc(a.agency === "(no agency listed)" ? NO_AGENCY : a.agency)}">${esc(a.agency)} (${fmt(a.flagged)})</option>`)
         .join("");
+
+    const files = [...new Set(state.rows.map((r) => r[0]))];
+    $("f-file-wrap").hidden = files.length < 2;
+    $("f-file").innerHTML = `<option value="">All files</option>` + files.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("");
+
+    const tcol = col("Search Time");
+    state.times = tcol === -1 ? null : state.rows.map((r) => rowTime(r[tcol]));
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const t of state.times || []) if (t === t) { if (t < lo) lo = t; if (t > hi) hi = t; }
+    const hasDates = lo <= hi;
+    $("f-dates").hidden = !hasDates;
+    for (const id of ["f-from", "f-to"]) {
+      $(id).value = "";
+      if (hasDates) { $(id).min = isoDay(lo); $(id).max = isoDay(hi); }
+    }
+    const ncol = col("Total Networks Searched");
+    state.nets = ncol === -1 ? null : state.rows.map((r) => parseInt(String(r[ncol]).replace(/,/g, ""), 10) || 0);
+    $("f-sort").querySelector('option[value="networks"]').hidden = !state.nets;
+    const timeSorts = $("f-sort").querySelectorAll('option[value="new"],option[value="old"]');
+    for (const o of timeSorts) o.hidden = !hasDates;
+    $("f-sort").value = "file";
+    $("f-agency").value = "";
+    $("f-file").value = "";
     $("f-q").value = "";
+    $("f-cats").open = false;
+  }
+
+  function syncCatChecks() {
+    for (const box of $("f-cats-list").querySelectorAll("input[data-fc]")) box.checked = state.catOn.has(box.dataset.fc);
   }
 
   function applyFilters() {
-    const cat = $("f-cat").value;
+    const rows = state.rows;
+    const total = allCats().length;
+    const catsAll = state.catOn.size === total;
+    const agencyOn = $("f-agency").selectedIndex > 0;
     const agency = $("f-agency").value === NO_AGENCY ? "" : $("f-agency").value;
+    const file = $("f-file").value;
+    const from = $("f-from").value ? dayStart($("f-from").value) : -Infinity;
+    const to = $("f-to").value ? dayStart($("f-to").value) + 86399999 : Infinity;
+    const datesOn = from > -Infinity || to < Infinity;
     const q = $("f-q").value.trim().toLowerCase();
     const org = col("Org Name");
-    const agencyFiltered = $("f-agency").selectedIndex > 0;
-    if (q && !hay) hay = state.rows.map((r) => r.slice(2).join("\u0001").toLowerCase());
-    const needle = ` | ${cat} | `;
-    const out = [];
-    for (let i = 0; i < state.rows.length; i++) {
-      const r = state.rows[i];
-      if (cat && !` | ${r[1]} | `.includes(needle)) continue;
-      if (agencyFiltered && (org === -1 ? "" : (r[org] || "").trim()) !== agency) continue;
+    if (q && !hay) hay = rows.map((r) => r.slice(2).join("\u0001").toLowerCase());
+
+    const idx = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!catsAll) {
+        let keep = false;
+        for (const c of r[1].split(" | ")) if (state.catOn.has(c)) { keep = true; break; }
+        if (!keep) continue;
+      }
+      if (agencyOn && (org === -1 ? "" : (r[org] || "").trim()) !== agency) continue;
+      if (file && r[0] !== file) continue;
+      if (datesOn) {
+        const t = state.times ? state.times[i] : NaN;
+        if (!(t >= from && t <= to)) continue;
+      }
       if (q && !hay[i].includes(q)) continue;
-      out.push(r);
+      idx.push(i);
     }
-    state.filtered = out;
+    const sort = $("f-sort").value;
+    const tm = (i, missing) => { const t = state.times ? state.times[i] : NaN; return t === t ? t : missing; };
+    if (sort === "new") idx.sort((a, b) => tm(b, -Infinity) - tm(a, -Infinity));
+    else if (sort === "old") idx.sort((a, b) => tm(a, Infinity) - tm(b, Infinity));
+    else if (sort === "agency" && org !== -1) idx.sort((a, b) => (rows[a][org] || "").localeCompare(rows[b][org] || "") || a - b);
+    else if (sort === "networks" && state.nets) idx.sort((a, b) => state.nets[b] - state.nets[a] || a - b);
+    state.filtered = idx.map((i) => rows[i]);
     state.page = 0;
-    const any = cat || agencyFiltered || q;
+
+    const focused = state.catOn.size === 1 ? [...state.catOn][0] : "";
+    $("f-cats-sum").textContent = catsAll ? "All categories" : !state.catOn.size ? "No categories" : focused || `${fmt(state.catOn.size)} of ${fmt(total)} categories`;
+    const doc = focused && CATEGORY_DOCS[focused];
+    $("f-about").hidden = !doc;
+    $("f-about").innerHTML = doc ? `<p><b>${esc(focused)}.</b> ${md(doc.why)}</p><p class="note">Matches: ${md(doc.matches)}</p>` : "";
+
+    const any = !catsAll || agencyOn || file || datesOn || q;
     $("f-count").textContent = any
-      ? `${fmt(out.length)} of ${fmt(state.rows.length)} flagged searches match.`
-      : `${fmt(out.length)} flagged searches. Select a row to see every column.`;
+      ? `Showing ${fmt(idx.length)} of ${fmt(rows.length)} flagged searches.`
+      : `${fmt(rows.length)} flagged searches. Select a row to see every column.`;
+    $("f-reset").hidden = !any && sort === "file";
     $("dl-filtered").disabled = !any;
     if (!any) $("dl-all").checked = true;
+    renderCatBars();
     renderRows();
   }
-  for (const id of ["f-cat", "f-agency"]) $(id).addEventListener("change", () => { applyFilters(); renderCatBars(); });
+
+  $("f-cats-list").addEventListener("change", (e) => {
+    const box = e.target.closest("input[data-fc]");
+    if (!box) return;
+    if (box.checked) state.catOn.add(box.dataset.fc);
+    else state.catOn.delete(box.dataset.fc);
+    applyFilters();
+  });
+  $("f-cats-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-only]");
+    if (!b) return;
+    state.catOn = new Set([b.dataset.only]);
+    syncCatChecks();
+    applyFilters();
+  });
+  $("f-cats-all").addEventListener("click", () => { state.catOn = new Set(allCats()); syncCatChecks(); applyFilters(); });
+  $("f-cats-none").addEventListener("click", () => { state.catOn = new Set(); syncCatChecks(); applyFilters(); });
+  $("f-cats-loose").addEventListener("click", () => { for (const l of Object.keys(LOOSE)) state.catOn.delete(l); syncCatChecks(); applyFilters(); });
+  for (const id of ["f-agency", "f-file", "f-from", "f-to", "f-sort"]) $(id).addEventListener("change", applyFilters);
   let qTimer;
   $("f-q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(applyFilters, 200); });
+  $("f-reset").addEventListener("click", () => {
+    buildFilters();
+    applyFilters();
+  });
+  addEventListener("click", (e) => {
+    if ($("f-cats").open && !e.target.closest("#f-cats")) $("f-cats").open = false;
+  });
 
   function renderRows() {
     const idx = { org: col("Org Name"), reason: col("Reason"), time: col("Search Time"), file: 0 };

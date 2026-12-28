@@ -80,6 +80,7 @@ export function summaryTabs(results, meta) {
     ["Searches dated", results.timeRange ? `${isoDate(results.timeRange[0])} to ${isoDate(results.timeRange[1])}` : "unknown"],
     ["Warnings", num(results.warnings.length)],
     ["Errors", num(results.errors.length)],
+    ["Categories turned off", meta.disabled && meta.disabled.length ? meta.disabled.join("; ") : "none (every category was on)"],
     ["Rules version", meta.rulesVersion],
     ["Scanned with", meta.appName],
   ];
@@ -145,6 +146,7 @@ export function summaryJson(results, meta) {
       filesSkipped: results.stats.filesSkipped,
     },
     categories: results.categoryCounts,
+    categoriesTurnedOff: meta.disabled || [],
     agencies: agencies.map((a) => ({ agency: a.agency, searches: a.rows, flagged: a.flagged, categories: Object.fromEntries(a.cats) })),
     files: results.perSource.map((s) => ({ name: s.name, rows: s.rows, flagged: s.flagged, status: s.status })),
     warnings: results.warnings,

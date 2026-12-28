@@ -159,3 +159,16 @@ test("redaction masks plates, numbers, prompts and officer names", async () => {
   const none = makeRedactor(headers, {})(row);
   assert.deepEqual(none, row);
 });
+
+test("categories turned off before a scan are never flagged", async () => {
+  const { ALL_LABELS } = await import("../web/engine/classify.js");
+  const off = ["No-Purpose - Keyboard Mashing / Gibberish", "Immigration - ICE"];
+  const c = new Coordinator({ runner: inlineRunner({ capacity: 2 }), enabled: ALL_LABELS.filter((l) => !off.includes(l)) });
+  await c.addInputs([{ blob: await openAsBlob(join(dir, "plain/audit_crlf.csv")), path: "audit_crlf.csv" }]);
+  const res = await c.run();
+  const all = await scan(["plain/audit_crlf.csv"]);
+  assert.ok(all.categoryCounts[off[0]] > 0 && all.categoryCounts[off[1]] > 0, "fixture should hit both categories");
+  for (const l of off) assert.equal(res.categoryCounts[l], undefined, `${l} still counted`);
+  for (const r of res.rows()) for (const l of off) assert.ok(!r[1].split(" | ").includes(l));
+  assert.ok(res.stats.flaggedRows < all.stats.flaggedRows);
+});

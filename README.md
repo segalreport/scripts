@@ -12,6 +12,8 @@ It was built to analyze audit logs obtained through a public records request to 
 
 `web/` is the same scanner as a web page, live at [fineprint.report/flockscan](https://fineprint.report/flockscan), for people who don't run Python. They drop in CSV, Excel or zip exports of any size (multi-gigabyte files and zips of zips work), watch the scan live, filter the flagged searches by category and agency, and download the same Excel workbook. Everything runs in their browser; files are never uploaded. People who want FinePrint to see their results email the CSV.
 
+Nothing is installed: it runs in any current version of Chrome, Edge, Firefox or Safari (roughly anything updated since mid-2023), and older browsers get a plain message saying what won't work. Before a scan, people can turn off categories that are noisy for their data (all are on by default); afterward they can filter the flagged searches by category (with "only this one"), agency, file, date range and text, and sort by date, agency or networks searched.
+
 The page uses the exact rules in `flock_flag.py`: `tools/export_rules.py` copies them into `web/engine/rules.js`, and the tests fail if the website and this script disagree on any of about 3,500 test strings or on the flagged rows of the test exports. It also reads every worksheet of a workbook (this script reads the first) and scans gzipped CSVs.
 
 To run it locally or publish a change, see [docs/WEB_SETUP.md](docs/WEB_SETUP.md).
@@ -146,7 +148,7 @@ If your files don't all share the same columns, the output uses the union of eve
 
 Rows whose Reason field is empty or redacted (`***`) are normally skipped - there is nothing to match against. Exceptions: a row with a vendor moderation note is always kept regardless of its Reason, a row with a junk `Case #` entry (see below) is kept, and `--all-rows` keeps everything.
 
-Most categories look only at the `Reason` column. The four junk-entry categories - **Because / Just Because**, **Keyboard Mashing / Gibberish**, **Joke / Mocking**, and **Insult / Profanity** - also check the `Case #` column, because EFF found a sheriff's office typing `"LOL"` as the case number. Placeholders are *not* checked there, since `TBD` or `N/A` is a normal pending case number.
+Most categories look only at the `Reason` column. Five also check the `Case #` column: **UAC Child Checks**, because a Florida agency typed `"UAC"` there, and the four junk-entry categories - **Because / Just Because**, **Keyboard Mashing / Gibberish**, **Joke / Mocking**, and **Insult / Profanity** - because EFF found a sheriff's office typing `"LOL"` as the case number. Placeholders are *not* checked there, since `TBD` or `N/A` is a normal pending case number.
 
 ### The Run Summary tab
 
@@ -175,6 +177,7 @@ Each row gets **at most one** immigration label. Patterns are checked in priorit
 
 | Category | Matches | Why it's included |
 |---|---|---|
+| **Immigration - UAC Child Checks (UAC SVI)** | "UAC" (as a whole word), "UAC SVI", "unaccompanied (alien) child/children/minor", "safety verification"; also checks the `Case #` column | ICE's Unaccompanied Alien Children (UAC) Safety Verification Initiative, launched with its 287(g) partners in November 2025, pays local police to find and interview immigrant children who crossed the border without a parent and now live with a sponsor, usually a relative. An ICE program manager told the Eagle Lake, Texas council in December 2026 that ICE pays $2,500 for every address an officer visits and $22,500 for every child interviewed. FinePrint found Robstown, Texas police logging Flock searches as `"UAC SVI"`, and Florida's wildlife agency typing `"UAC"` as the case number with `"ICE"` as the reason ([FinePrint, Dec 2026](https://fineprint.report/feed/robstown-police-flock-searches-ice-uac-svi)). Checked first, so those searches get this label instead of the generic ICE one. Bare "SVI" is not matched; it also stands for Special Victims units. |
 | **Immigration - ICE Hold / Detainer** | "ice hold", "ice detainer", "ice warrant", "ice pickup", "ice administrative…" | The most explicit immigration-enforcement phrasing. Checked before the bare ICE pattern so these rows get the more descriptive label. |
 | **Immigration - ICE** | the word "ice" standing alone (word-boundary match), anywhere in the reason | Catches "ICE" as the entire reason and inside phrases like "assist ICE with locate". See the false-positive note below - in audit data this almost always means the agency, but verify against your data. |
 | **Immigration - HSI** | "HSI", "Homeland Security Investigations" | HSI is ICE's investigative arm. In our dataset this was the single largest immigration category. |

@@ -35,8 +35,9 @@ export function parseWhen(v) {
 
 class StopReading extends Error {}
 
-// One shared, memoizing classifier per thread: reasons repeat across files.
-const categorize = createCategorizer();
+// Default classifier (every category on), shared per thread: reasons repeat
+// across files. A scan with some categories turned off passes its own.
+const defaultCategorize = createCategorizer();
 
 // Strings cut from a big text chunk keep the whole chunk alive in memory (a
 // V8 detail). Anything kept past the current chunk - flagged rows, agency
@@ -46,8 +47,9 @@ function own(s) {
 }
 
 export class TableScanner {
-  constructor(name) {
+  constructor(name, categorize = defaultCategorize) {
     this.name = name;
+    this.categorize = categorize;
     this.status = "pending";
     this.error = null;
     this.headers = null;
@@ -110,7 +112,7 @@ export class TableScanner {
     const hasCase = caseNumber !== "" && caseNumber !== "***";
     if (!hasReason && !hasMod && !hasCase) return;
 
-    const cats = categorize(hasReason ? reason : "", moderation, hasCase ? caseNumber : null);
+    const cats = this.categorize(hasReason ? reason : "", moderation, hasCase ? caseNumber : null);
     if (!cats.length) return;
     this.flagged++;
     a.flagged++;

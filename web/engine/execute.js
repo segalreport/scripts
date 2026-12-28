@@ -8,6 +8,17 @@
 
 import { runJob } from "./jobs.js";
 import { TableScanner } from "./scanner.js";
+import { createCategorizer } from "./classify.js";
+
+// One memoizing classifier per set of enabled categories, reused across jobs.
+const categorizers = new Map();
+function categorizerFor(enabled) {
+  if (!enabled) return undefined; // every category on: the scanner's default
+  const key = [...enabled].sort().join("\u0001");
+  let c = categorizers.get(key);
+  if (!c) categorizers.set(key, (c = createCategorizer({ enabled: new Set(enabled) })));
+  return c;
+}
 
 export async function executeJob(job, emit, { intervalMs = 150 } = {}) {
   const scanners = [];
@@ -45,7 +56,7 @@ export async function executeJob(job, emit, { intervalMs = 150 } = {}) {
   try {
     const res = await runJob(job, {
       newScanner(name) {
-        const s = new TableScanner(name);
+        const s = new TableScanner(name, categorizerFor(job.enabled));
         s.key = `${job.id}:${scanners.length}`;
         scanners.push(s);
         return s;

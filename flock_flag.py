@@ -96,6 +96,22 @@ from collections import Counter
 # Mutually exclusive — first match wins. More specific patterns first.
 # =============================================================================
 IMMIGRATION_CATEGORIES = [
+    # ICE's Unaccompanied Alien Children (UAC) Safety Verification Initiative
+    # pays 287(g) partner police to find and interview immigrant children who
+    # crossed the border alone and live with a sponsor. FinePrint found
+    # Robstown, TX police logging Flock searches as "UAC SVI" and Florida's
+    # wildlife agency typing "UAC" as the case number (with "ICE" as the
+    # reason). Checked first, and against the Case # column too, so those
+    # searches get this label instead of the generic ICE one. Bare "SVI" is
+    # not matched (it is also a Special Victims unit abbreviation).
+    (
+        "Immigration - UAC Child Checks (UAC SVI)",
+        re.compile(
+            r"\buac\b|unaccompanied\s*(alien\s*)?(child|children|minors?|juveniles?|kids?)\b|"
+            r"safety\s*verification",
+            re.IGNORECASE,
+        ),
+    ),
     # Specific ICE phrases before bare \bice\b so "ice detainer" gets the
     # more descriptive label rather than the generic ICE one.
     (
@@ -1146,11 +1162,12 @@ def col_index(headers, name):
     return None
 
 
-# Junk-entry categories that are also checked against the Case # column. EFF
-# found Harris County, TX typing "LOL" as the case number rather than the
-# reason. Placeholders ("TBD", "N/A") are NOT checked there - a pending case
-# number is normal.
+# Categories that are also checked against the Case # column. EFF found
+# Harris County, TX typing "LOL" as the case number rather than the reason,
+# and FinePrint found a Florida agency typing "UAC" there. Placeholders
+# ("TBD", "N/A") are NOT checked there - a pending case number is normal.
 CASE_FIELD_CATEGORIES = {
+    "Immigration - UAC Child Checks (UAC SVI)",
     "No-Purpose - Because / Just Because",
     "No-Purpose - Keyboard Mashing / Gibberish",
     "Unprofessional - Joke / Mocking (LOL, LMAO, Haha)",
@@ -1164,14 +1181,19 @@ def categorize(reason, moderation=None, case_number=None):
 
     Immigration categories are mutually exclusive (first match wins).
     Iffy categories allow multiple matches.
-    The junk-entry categories in CASE_FIELD_CATEGORIES also fire when the
-    Case # field (if given) matches.
+    The categories in CASE_FIELD_CATEGORIES also fire when the Case # field
+    (if given) matches; for immigration, the first match in priority order
+    across both fields wins.
     A non-empty Moderation field always adds 'Vendor Moderation Note'.
     """
     cats = []
 
     for label, pattern in IMMIGRATION_CATEGORIES:
-        if pattern.search(reason):
+        if pattern.search(reason) or (
+            case_number
+            and label in CASE_FIELD_CATEGORIES
+            and pattern.search(case_number)
+        ):
             cats.append(label)
             break
 

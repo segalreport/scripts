@@ -18,8 +18,10 @@ import { executeJob } from "./execute.js";
 let nextId = 1;
 
 export class Coordinator {
-  constructor({ runner, onUpdate = () => {}, onLog = () => {} }) {
+  /** enabled: labels to flag (array), or null for every category. */
+  constructor({ runner, onUpdate = () => {}, onLog = () => {}, enabled = null }) {
     this.runner = runner;
+    this.enabled = enabled;
     this.onUpdate = onUpdate;
     this.onLog = onLog;
     this.jobs = []; // display list: every file/member we will read
@@ -58,6 +60,7 @@ export class Coordinator {
       rows: 0,
       flagged: 0,
       cats: Object.create(null),
+      enabled: this.enabled,
       ...spec,
     };
     this.jobs.push(job);

@@ -60,8 +60,8 @@ export function createRunner() {
           e.preventDefault?.();
           reject(new Error(e.message || "The scan worker stopped unexpectedly (the browser may have run out of memory)."));
         };
-        const { blob, entry, name, format } = job;
-        w.postMessage({ type: "run", id, job: { id: job.id, blob, entry, name, format } });
+        const { blob, entry, name, format, enabled } = job;
+        w.postMessage({ type: "run", id, job: { id: job.id, blob, entry, name, format, enabled } });
       });
     },
     cancel() {

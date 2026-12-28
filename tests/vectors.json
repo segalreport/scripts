@@ -3251,6 +3251,96 @@
 ]
 },
 {
+"reason": "UAC SVI",
+"case": "",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "uac svi",
+"case": "",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "UAC",
+"case": "",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "ICE",
+"case": "UAC",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "ice detainer",
+"case": "UAC",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "unaccompanied alien children",
+"case": "",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "Unaccompanied minor locate",
+"case": "",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "Safety Verification Initiative",
+"case": "",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
+"reason": "guacamole theft",
+"case": "",
+"moderation": "",
+"expect": []
+},
+{
+"reason": "SVI",
+"case": "",
+"moderation": "",
+"expect": []
+},
+{
+"reason": "Special Victims Unit SVI follow-up",
+"case": "",
+"moderation": "",
+"expect": []
+},
+{
+"reason": "vacuum cleaner theft",
+"case": "UAC",
+"moderation": "",
+"expect": [
+"Immigration - UAC Child Checks (UAC SVI)"
+]
+},
+{
 "reason": "hfgh",
 "case": "hehe",
 "moderation": "",

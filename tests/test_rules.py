@@ -27,7 +27,10 @@ EMP = "Mission Creep - Employment / Background Check"
 NOISE = "Mission Creep - Noise Complaint"
 
 
+UAC = "Immigration - UAC Child Checks (UAC SVI)"
+
 MUST = {
+  UAC: ["UAC SVI", "uac svi", "UAC", "unaccompanied alien children", "Safety Verification Initiative"],
   BEC: ["Because","JUST BECAUSE","because","BECAUSE I SAID SO","just because","because i want to",
         "BECAUSE","Just because","because+","becasue","BECAUSE.","Because I felt like it"],
   PH: ["idk","idk lol","blah","TBD","tbd","TBD.","robbery i don't remember the case number leave me alone",
@@ -53,6 +56,7 @@ MUST = {
 }
 
 MUST_NOT = {
+  UAC: ["guacamole theft", "SVI", "Special Victims Unit SVI follow-up", "vacuum"],
   BEC: ["stopped because of warrant","suspect fled because","Becker", "because-of"],
   PH: ["burglary case TBD","TBD - theft","stolen vehicle","n/a theft","***","","**","known associate","nation","unknown suspect stolen car","Pending warrant felony"],
   MASH: ["property crime","stolen property","liberty","poverty","items strewn about","investigation","Investigative lead",
@@ -88,6 +92,8 @@ class CategoryIntent(unittest.TestCase):
 
     def test_case_number_field(self):
         self.assertIn(JOKE, ff.categorize("theft", case_number="LOL"))
+        # Florida's wildlife agency: "ICE" as the reason, "UAC" as the case number.
+        self.assertEqual(ff.categorize("ICE", case_number="UAC"), [UAC])
         self.assertNotIn(PH, ff.categorize("theft", case_number="TBD"))
 
 

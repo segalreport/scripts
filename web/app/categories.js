@@ -14,6 +14,22 @@ export const FAMILIES = [
   { name: "Other", test: () => true },
 ];
 
+// Categories the README warns need the most checking by hand, and why.
+// Shown as a "loose match" tag in the category pickers.
+export const LOOSE = {
+  "Immigration - ICE": '"ice" can also mean methamphetamine or a nickname',
+  "Civil Use - Child / Family Custody": "also catches criminal custody wording",
+  "Civil Use - Restraining Order / Civil Matter": "some order-violation arrests land here",
+  "Racial/Ethnic - Ethnicity as Primary Descriptor": "broad by design; tune it for your data",
+  "No-Purpose - Keyboard Mashing / Gibberish": "license plates and vanity strings can trip it",
+  "Unprofessional - Insult / Profanity / Sexualized": "also catches quoted threats",
+};
+
+export function looseTag(label) {
+  const why = LOOSE[label];
+  return why ? ` <span class="tag" title="${esc(why)}">loose match</span>` : "";
+}
+
 export function familyOf(label) {
   return FAMILIES.find((f) => f.test(label)).name;
 }
@@ -43,6 +59,10 @@ export function md(text) {
   return s;
 }
 
+export function docId(label) {
+  return "doc-" + label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
 export function categoryDocsHtml() {
   return groupCounts({}, { includeZero: true })
     .map(
@@ -51,7 +71,7 @@ export function categoryDocsHtml() {
         items
           .map(([label]) => {
             const d = CATEGORY_DOCS[label] || { matches: "", why: "" };
-            return `<details><summary>${esc(label)}</summary><p class="m">Matches: ${md(d.matches)}</p><p>${md(d.why)}</p></details>`;
+            return `<details id="${docId(label)}"><summary>${esc(label)}${looseTag(label)}</summary><p class="m">Matches: ${md(d.matches)}</p><p>${md(d.why)}</p></details>`;
           })
           .join("")
     )

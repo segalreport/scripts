@@ -9,7 +9,7 @@ const ORDINARY = [
   "Property Crime (theft)", "Violent Crime (assault)", "fraud - stolen card", "runaway juvenile", "death investigation",
 ];
 const NOTABLE = [
-  "ICE", "ICE detainer", "HSI assist", "assist ICE with locate", "Immigration (civil/administrative)", "border patrol",
+  "ICE", "ICE detainer", "HSI assist", "UAC SVI", "assist ICE with locate", "Immigration (civil/administrative)", "border patrol",
   "no kings", "PROTEST CASE", "protest veh.", "DxE Protest Suspect Vehicle", "Portland Riots",
   "gypsy scam", "roma crew burglaries", "romanian crew",
   "because", "BECAUSE I SAID SO", "just because", "becasue", "TBD", "idk", "idk lol", "blah", "LOL", "LMAO", "Haha",
